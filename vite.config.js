@@ -11,5 +11,5 @@ export default defineConfig({
     },
   }],
   build: { target: 'esnext' },
-  server: { host: '0.0.0.0', allowedHosts: ['ai-os.tail49140.ts.net'] },
+  server: { allowedHosts: ['ai-os.tail49140.ts.net'] },
 });

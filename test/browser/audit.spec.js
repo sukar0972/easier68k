@@ -5,7 +5,7 @@ const demo = ' ORG $1000\nSTART MOVEQ #3,D0\n MOVEQ #7,D1\n ADD.W D0,D1\n SIMHAL
 const file = (name, text) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(text) });
 async function menu(page, group, command) {
   await page.getByRole('link', { name: group, exact: true }).click();
-  await page.getByRole('link', { name: command, exact: true }).click();
+  await page.locator('.dropdown-menu').getByRole('link', { name: command, exact: true }).click();
 }
 async function load(page, source = demo) {
   await page.goto('/');
@@ -151,8 +151,8 @@ test('source new, save as, download, close, project import/export and autosave',
   const source = await download(page, () => page.keyboard.press('Control+s')); expect(source.bytes.toString()).toBe(demo);
   const exported = await download(page, () => menu(page,'File','Export project…'));
   const payload = JSON.parse(exported.bytes); expect(payload.files['RENAMED.X68']).toBe(demo);
-  await menu(page,'File','Close file'); await expect(page.locator('.tree-file[data-file="RENAMED.X68"]')).toHaveCount(0);
-  await page.locator('#project-input').setInputFiles(file('backup.json',exported.bytes));
+  page.once('dialog',d=>d.accept()); await menu(page,'File','Close file'); await expect(page.locator('.tree-file[data-file="RENAMED.X68"]')).toHaveCount(0);
+  page.once('dialog',d=>d.accept()); await page.locator('#project-input').setInputFiles(file('backup.json',exported.bytes));
   await expect(page.locator('.tree-file[data-file="RENAMED.X68"]')).toHaveCount(1);
   await page.locator('.tree-file[data-file="RENAMED.X68"]').click(); await page.reload(); await expect(page.locator('#source-editor')).toHaveValue(demo);
 });

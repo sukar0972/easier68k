@@ -10,6 +10,8 @@ const DEMO = `* Web68K — sample program\n        ORG     $1000\nSTART   MOVEQ 
 const storeKey = 'web68k-studio-v1';
 const legacyStoreKey = 'easy68k-studio-v3';
 const saved = readStore();
+let storeRevision = saved.rev, storeConflict = false;
+const conflictMessage = 'Not saved: this project changed in another tab. Export it to keep your edits, then reload.';
 const storedProject = saved.project;
 const project = {
   name: typeof storedProject?.name === 'string' ? storedProject.name : 'Untitled Project',
@@ -24,7 +26,7 @@ if (!Object.keys(project.files).length) project.files['HELLO.X68'] = DEMO;
 let activeFile = project.files[saved.activeFile] !== undefined ? saved.activeFile : Object.keys(project.files)[0];
 let tab = 'editor', simView = 'source', buildOpen = true, dirty = false;
 let machine = new Machine(), assembled = false, diagnostics = [], simulationDiagnostics = [], binaryAssembly = null, breakpoints = new Set(saved.breakpoints ?? []);
-let runTimer = 0, running = false, runMode = 'run', runBudget = 0, traceEntries = [], consoleText = '', pendingRead = false;
+let runTimer = 0, running = false, runMode = 'run', runBudget = 0, traceEntries = [], executed = 0, consoleText = '', pendingRead = false;
 const hostHistory = new Map();
 let memAddress = 0, memoryLive = true, memoryRows = 24, memoryModified = new Set(), stackOffset = 0;
 const graphics = new GraphicsScreen();
@@ -57,16 +59,28 @@ function readStore(){
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   } catch { return {}; }
 }
-function persist(){try{localStorage.setItem(storeKey,JSON.stringify({...(prefs.autosave?{project,activeFile,breakpoints:[...breakpoints]}:readStore()),prefs}));}catch{setStatus('Browser storage is full or unavailable. Export the project to save your changes.');}}
+function persist(){
+  try {
+    const stored = readStore();
+    if (prefs.autosave && stored.rev !== storeRevision) storeConflict = true;
+    if (!prefs.autosave || storeConflict) { localStorage.setItem(storeKey, JSON.stringify({ ...stored, prefs })); if (storeConflict) showConflict(); return; }
+    const rev = `${Date.now()}-${Math.random()}`;
+    localStorage.setItem(storeKey, JSON.stringify({ project, activeFile, breakpoints: [...breakpoints], prefs, rev }));
+    storeRevision = rev;
+  } catch { setStatus('Browser storage is full or unavailable. Export the project to save your changes.'); }
+}
+function showConflict(){setStatus(conflictMessage);const label=document.querySelector('.autosave');if(label)label.textContent='Not saved';}
+window.addEventListener('storage',event=>{if(event.key===storeKey&&prefs.autosave&&readStore().rev!==storeRevision){storeConflict=true;showConflict();}});
 function setStatus(message){const el=document.querySelector('#status-text');if(el)el.textContent=message;}
 function download(name, data, type='application/octet-stream'){const blob=data instanceof Blob?data:new Blob([data],{type});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
 function renderApp(){
+  const focused=document.activeElement?.dataset,refocus=focused?.tab?`[data-tab="${focused.tab}"]`:focused?.simview?`[data-simview="${focused.simview}"]`:null;
   document.querySelectorAll('.menu-toggle').forEach(toggle=>Dropdown.getInstance(toggle)?.dispose());
   app.innerHTML=`<header class="appbar navbar"><div class="container-fluid">
     <div class="navbar-brand"><div class="brandmark">68</div><div class="brandcopy"><b>Web68K</b><span>WORKBENCH</span></div></div>
     <button class="sidebar-toggle" data-action="toggle-sidebar" aria-label="${prefs.sidebarVisible?'Hide':'Show'} project sidebar" aria-expanded="${prefs.sidebarVisible}" title="${prefs.sidebarVisible?'Hide':'Show'} project sidebar"><span aria-hidden="true">${prefs.sidebarVisible?'◧':'☰'}</span></button>
     <ul class="menu-row nav">${menu('File',['New source','Open files…','Open project…','Save','Save as…','Export project…','Print source','Close file'])}${menu('Edit',['Undo','Redo','Find…','Find next','Replace…','Comment selection','Uncomment selection','Select all'])}${menu('Project',['Assemble','Run program','New source','Add include file…','Add binary data…'])}${menu('View',['Memory','Stack','Breakpoints','Hardware','Output window','Trace log','Symbol table','Listing'])}${menu('Options',['Assembler options…','Editor options…','Simulator options…','Exception reporting','68020 assembly'])}${menu('Help',['Quick reference','Instruction set','About Web68K'])}</ul>
-    <div class="bar-tools"><span class="autosave"><i></i> ${prefs.autosave?'Saved locally':'Autosave off'}</span><button class="help-btn" data-command="Quick reference">Help</button></div>
+    <div class="bar-tools"><span class="autosave"><i></i> ${storeConflict?'Not saved':prefs.autosave?'Saved locally':'Autosave off'}</span><button class="help-btn" data-command="Quick reference">Help</button></div>
   </div></header>
   <div class="app-body row g-0 ${prefs.sidebarVisible?'':'sidebar-hidden'}"><aside class="explorer col-3">
     <div class="explorer-head"><span>PROJECT</span><div><button title="New source" data-command="New source">＋</button><button title="Add files" data-command="Open files…">↥</button></div></div>
@@ -74,7 +88,7 @@ function renderApp(){
     <div class="file-tree"><div class="tree-group">SOURCE FILES <span>${Object.keys(project.files).length}</span></div>${Object.keys(project.files).map(name=>`<button class="tree-file ${activeFile===name?'active':''}" data-file="${escapeHtml(name)}"><span class="fileglyph">X</span><span>${escapeHtml(name)}</span>${activeFile===name&&dirty?'<i>●</i>':''}</button>`).join('')}<div class="tree-group data-group">PROJECT DATA <span>${Object.keys(project.binaries).length}</span></div>${Object.keys(project.binaries).map(name=>`<button class="tree-file data-file" data-bin="${escapeHtml(name)}"><span class="fileglyph data">B</span><span>${escapeHtml(name)}</span></button>`).join('')||'<div class="tree-empty">No include or binary files</div>'}</div>
     <div class="explorer-foot"><button data-command="Quick reference">⌘ &nbsp; Keyboard shortcuts</button></div>
   </aside>
-  <main class="main-area col-9"><div class="worktabs"><ul class="mode-tabs nav nav-tabs"><li class="nav-item ${tab==='editor'?'active':''}"><a data-tab="editor" class="nav-link ${tab==='editor'?'active':''}">Editor</a></li><li class="nav-item ${tab==='simulator'?'active':''}"><a data-tab="simulator" class="nav-link ${tab==='simulator'?'active':''}">Simulator</a></li><li class="nav-item ${tab==='easybin'?'active':''}"><a data-tab="easybin" class="nav-link ${tab==='easybin'?'active':''}">EASyBIN</a></li></ul><div class="active-file">${tab==='easybin'?'<span class="fileglyph data">B</span> Binary / S-record utility':`<span class="fileglyph">X</span> ${escapeHtml(activeFile)}`}${dirty?' <i>●</i>':''}</div><div class="tab-actions"><button class="btn" data-command="Save" title="Save (Ctrl+S)">Save</button><button data-command="Assemble" title="Assemble (F9)" class="btn btn-success assemble-btn">Assemble <kbd>F9</kbd></button></div></div>
+  <main class="main-area col-9"><div class="worktabs"><ul class="mode-tabs nav nav-tabs"><li class="nav-item ${tab==='editor'?'active':''}"><a href="#" data-tab="editor" class="nav-link ${tab==='editor'?'active':''}">Editor</a></li><li class="nav-item ${tab==='simulator'?'active':''}"><a href="#" data-tab="simulator" class="nav-link ${tab==='simulator'?'active':''}">Simulator</a></li><li class="nav-item ${tab==='easybin'?'active':''}"><a href="#" data-tab="easybin" class="nav-link ${tab==='easybin'?'active':''}">EASyBIN</a></li></ul><div class="active-file">${tab==='easybin'?'<span class="fileglyph data">B</span> Binary / S-record utility':`<span class="fileglyph">X</span> ${escapeHtml(activeFile)}`}${dirty?' <i>●</i>':''}</div><div class="tab-actions"><button class="btn" data-command="Save" title="Save (Ctrl+S)">Save</button><button data-command="Assemble" title="Assemble (F9)" class="btn btn-success assemble-btn">Assemble <kbd>F9</kbd></button></div></div>
   <section class="view editor-view ${tab==='editor'?'visible':''}">${editorMarkup()}</section>
   <section class="view simulator-view ${tab==='simulator'?'visible':''}">${simulatorMarkup()}</section>
   <section class="view easybin-view ${tab==='easybin'?'visible':''}">${easybinMarkup()}</section>
@@ -88,6 +102,7 @@ function renderApp(){
   `;
   enhanceBootstrap(app);
   applyPrefs();bind();drawBuild();drawSimulator();drawDockArtifact();
+  if(refocus)$(refocus)?.focus();
 }
 function enhanceBootstrap(root){
   root.querySelectorAll('button:not(.tree-file):not(.breakpoint-dot):not(.register-cell):not(.memory-address)').forEach(button=>{
@@ -104,8 +119,8 @@ function enhanceBootstrap(root){
 }
 function menu(title, items){return `<li class="nav-item dropdown menu" data-menu="${title}"><a href="#" class="nav-link dropdown-toggle menu-toggle" data-bs-toggle="dropdown" aria-expanded="false">${title}</a><ul class="dropdown-menu">${items.map(i=>`<li><a href="#" class="dropdown-item" data-command="${escapeHtml(i)}">${escapeHtml(i)}</a></li>`).join('')}</ul></li>`;}
 function titleCase(value){return String(value).replace(/\b\w/g,character=>character.toUpperCase());}
-function editorMarkup(){const lines=(project.files[activeFile]??'').split('\n');return `<div class="editor-toolbar"><div class="source-actions"><button data-command="Find…">Find</button><button data-command="Replace…">Replace</button><button data-command="Comment selection">Comment</button><button data-command="Uncomment selection">Uncomment</button></div><div class="editor-meta"><span id="cursor-position">Ln 1, Col 1</span><span>68000 assembly</span></div></div><div class="editor-surface"><div class="source-gutter" id="source-gutter">${lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('')}</div><textarea id="source-editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="68000 source editor">${escapeHtml(project.files[activeFile]??'')}</textarea></div><div class="editor-foot"><span>Use <kbd>F9</kbd> to assemble · <kbd>Ctrl</kbd>+<kbd>S</kbd> to save</span><span>Editor options in Options menu</span></div>`;}
-function simulatorMarkup(){const has=assembled&&!!machine.cpu&&!building;return `<div class="sim-toolbar"><div class="sim-actions"><button class="run-button btn btn-success" data-action="run" ${has?'':'disabled'}>${running?'⏸ Pause':'▶ Run'}</button><button data-action="run-to" ${has?'':'disabled'}>Run to cursor</button><button data-action="step-over" ${has?'':'disabled'}>Step over</button><button data-action="step-into" ${has?'':'disabled'}>Trace into</button><button data-action="undo" ${has?'':'disabled'}>↶ Rewind</button><button data-action="reload" ${has?'':'disabled'}>Reload</button><label class="trace-toggle"><input type="checkbox" id="auto-trace" ${runMode==='trace'?'checked':''}> Auto trace</label></div><div class="sim-hud"><span class="sim-pill ${running?'running':''}" id="sim-status">${simStatusText()}</span><span>PC <b id="sim-pc">${has?fmtAddr(machine.cpu.getPc()):'—'}</b></span><span>Cycles <b id="cycles">${traceEntries.reduce((a,x)=>a+x.cycles,0)}</b></span></div></div><ul class="sim-tabs nav nav-tabs">${['source','memory','stack','breakpoints','hardware','output','trace','symbols'].map(v=>`<li class="nav-item ${simView===v?'active':''}"><a data-simview="${v}" class="nav-link ${simView===v?'active':''}">${titleCase(v)}${v==='breakpoints'?` <span>${breakpoints.size}</span>`:''}</a></li>`).join('')}</ul><div class="sim-workarea"><div class="sim-content" id="sim-content">${simViewMarkup()}</div><aside class="cpu-panel"><div class="panel-title">CPU REGISTERS <span>68000</span></div><div id="cpu-registers" class="cpu-registers"></div><div class="panel-title flags-title">STATUS REGISTER <span id="sr-value">${has?hex(machine.cpu.getSr(),4):'2700'}</span></div><div id="cpu-flags" class="cpu-flags"></div><div class="cpu-foot"><span>SUPERVISOR <b id="supervisor-state">YES</b></span><span>PC <b id="cpu-pc">${has?fmtAddr(machine.cpu.getPc()):'—'}</b></span></div></aside></div><div class="sim-logbar"><span>SIMULATOR CONSOLE</span><button data-action="clear-console">Clear</button><button data-action="download-log">Save log</button></div><div class="sim-console"><pre id="sim-console">${escapeHtml(consoleText||'Program output and simulator messages appear here.')}</pre>${pendingRead?'<form id="terminal-form"><input id="terminal-input" placeholder="Type a response and press Enter…" autocomplete="off"><button class="btn btn-primary">Send input</button></form>':''}</div>`;}
+function editorMarkup(){const lines=(project.files[activeFile]??'').split('\n');return `<div class="editor-toolbar"><div class="source-actions"><button data-command="Find…">Find</button><button data-command="Replace…">Replace</button><button data-command="Comment selection">Comment</button><button data-command="Uncomment selection">Uncomment</button></div><div class="editor-meta"><span id="cursor-position">Ln 1, Col 1</span><span>68000 assembly</span></div></div><div class="editor-surface"><div class="source-gutter" id="source-gutter">${lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('')}</div><textarea id="source-editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="68000 source editor">\n${escapeHtml(project.files[activeFile]??'')}</textarea></div><div class="editor-foot"><span>Use <kbd>F9</kbd> to assemble · <kbd>Ctrl</kbd>+<kbd>S</kbd> to save</span><span>Editor options in Options menu</span></div>`;}
+function simulatorMarkup(){const has=assembled&&!!machine.cpu&&!building;return `<div class="sim-toolbar"><div class="sim-actions"><button class="run-button btn btn-success" data-action="run" ${has?'':'disabled'}>${running?'⏸ Pause':'▶ Run'}</button><button data-action="run-to" ${has?'':'disabled'}>Run to cursor</button><button data-action="step-over" ${has?'':'disabled'}>Step over</button><button data-action="step-into" ${has?'':'disabled'}>Trace into</button><button data-action="undo" ${has?'':'disabled'}>↶ Rewind</button><button data-action="reload" ${has?'':'disabled'}>Reload</button><label class="trace-toggle"><input type="checkbox" id="auto-trace" ${runMode==='trace'?'checked':''}> Auto trace</label></div><div class="sim-hud"><span class="sim-pill ${running?'running':''}" id="sim-status">${simStatusText()}</span><span>PC <b id="sim-pc">${has?fmtAddr(machine.cpu.getPc()):'—'}</b></span><span>Executed <b id="executed">${executed.toLocaleString()}</b></span></div></div><ul class="sim-tabs nav nav-tabs">${['source','memory','stack','breakpoints','hardware','output','trace','symbols'].map(v=>`<li class="nav-item ${simView===v?'active':''}"><a href="#" data-simview="${v}" class="nav-link ${simView===v?'active':''}">${titleCase(v)}${v==='breakpoints'?` <span>${breakpoints.size}</span>`:''}</a></li>`).join('')}</ul><div class="sim-workarea"><div class="sim-content" id="sim-content">${simViewMarkup()}</div><aside class="cpu-panel"><div class="panel-title">CPU REGISTERS <span>68000</span></div><div id="cpu-registers" class="cpu-registers"></div><div class="panel-title flags-title">STATUS REGISTER <span id="sr-value">${has?hex(machine.cpu.getSr(),4):'2700'}</span></div><div id="cpu-flags" class="cpu-flags"></div><div class="cpu-foot"><span>SUPERVISOR <b id="supervisor-state">YES</b></span><span>PC <b id="cpu-pc">${has?fmtAddr(machine.cpu.getPc()):'—'}</b></span></div></aside></div><div class="sim-logbar"><span>SIMULATOR CONSOLE</span><button data-action="clear-console">Clear</button><button data-action="download-log">Save log</button></div><div class="sim-console"><pre id="sim-console">${escapeHtml(consoleText||'Program output and simulator messages appear here.')}</pre>${pendingRead?'<form id="terminal-form"><input id="terminal-input" placeholder="Type a response and press Enter…" autocomplete="off"><button class="btn btn-primary">Send input</button></form>':''}</div>`;}
 function simStatusText(){if(running)return 'Running';if(!machine.cpu)return 'No program loaded';const s=machine.cpu.getStatus();return ({[Status.Running]:'Paused',[Status.Paused]:'SIMHALT',[Status.Interrupt]:pendingRead?'Waiting for input':'Handling simulator task',[Status.Terminated]:'Terminated',[Status.TerminatedWithException]:'Exception'})[s]??'Ready';}
 function simViewMarkup(){if(!machine.cpu||!machine.program)return `<div class="empty-state"><div class="empty-icon">▶</div><h2>Load a program to start debugging</h2><p>Assemble your source, then run or step through the program.</p><button class="assemble-btn" data-command="Assemble">Assemble current source <kbd>F9</kbd></button></div>`;
 if(simView==='source')return `<div class="subview-head"><div><b>PROGRAM SOURCE</b><span>Breakpoints are set from the line gutter.</span></div><button data-command="Assemble">Reassemble</button></div><div class="sim-source" id="sim-source">${renderSimSource()}</div>`;
@@ -135,8 +150,8 @@ function hardwareMarkup(){return `<div class="hardware-layout"><div class="subvi
 let hardware={switches:Array(8).fill(0),buttons:Array(8).fill(0),leds:Array(8).fill(0),ledMask:0,seven:Array(8).fill(0),sevenValue:0};
 function outputMarkup(){return `<div class="subview-head"><div><b>OUTPUT WINDOW</b><span>Character output and graphics from TRAP #15 tasks.</span></div><div><button data-action="clear-console">Clear text</button><button data-action="clear-graphics">Clear graphics</button></div></div><div class="output-window-layout"><div class="output-screen"><pre>${escapeHtml(consoleText)}</pre></div><canvas id="graphics-canvas" width="${graphics.canvas.width}" height="${graphics.canvas.height}" aria-label="68000 graphics output"></canvas></div>`;}
 function traceMarkup(){
-  const rows=traceEntries.slice().reverse().map((t,i)=>`<tr class="trace-row"><td>${traceEntries.length-i}</td><td>${hex(t.pc,6)}</td><td>${hex(t.address,6)}</td><td><code>${escapeHtml(t.source)}</code></td><td>${t.cycles}</td></tr>`).join('');
-  return `<div class="subview-head"><div><b>EXECUTION TRACE</b><span>Recent instructions, register changes, and cycle estimates.</span></div><button data-action="clear-trace">Clear trace</button></div>${rows?`<table class="table table-striped table-sm trace-table"><thead><tr><th>STEP</th><th>PC</th><th>ADDRESS</th><th>SOURCE</th><th>CYCLES</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="tree-empty trace-empty">Step or run a program to create an execution trace.</div>'}`;
+  const rows=traceEntries.slice().reverse().map((t,i)=>`<tr class="trace-row"><td>${executed-i}</td><td>${hex(t.pc,6)}</td><td>${hex(t.address,6)}</td><td><code>${escapeHtml(t.source)}</code></td></tr>`).join('');
+  return `<div class="subview-head"><div><b>EXECUTION TRACE</b><span>Recent instructions, in execution order.</span></div><button data-action="clear-trace">Clear trace</button></div>${rows?`<table class="table table-striped table-sm trace-table"><thead><tr><th>STEP</th><th>PC</th><th>ADDRESS</th><th>SOURCE</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="tree-empty trace-empty">Step or run a program to create an execution trace.</div>'}`;
 }
 function symbolsMarkup(){
   const symbols=machine.symbols(),rows=Object.values(symbols).sort((a,b)=>a.name.localeCompare(b.name)).map(s=>`<tr class="symbol-row"><td><b>${escapeHtml(s.name)}</b></td><td>${escapeHtml(s.kind)}</td><td><code>${hex(s.value,8)}</code></td><td>${escapeHtml(s.location.file)}:${s.location.line+1}</td></tr>`).join('');
@@ -170,8 +185,8 @@ function bind(){
 }
 function onClick(e){
   const cmd=e.target.closest('[data-command]');if(cmd){if(cmd.tagName==='A')e.preventDefault();closeMenus();command(cmd.dataset.command);return;}
-  const mode=e.target.closest('[data-tab]');if(mode){tab=mode.dataset.tab;persist();render();return;}
-  const view=e.target.closest('[data-simview]');if(view){simView=view.dataset.simview;render();return;}
+  const mode=e.target.closest('[data-tab]');if(mode){e.preventDefault();tab=mode.dataset.tab;persist();render();return;}
+  const view=e.target.closest('[data-simview]');if(view){e.preventDefault();simView=view.dataset.simview;render();return;}
   const bp=e.target.closest('[data-breakline]');if(bp){const fileName=bp.dataset.file||activeFile;toggleBreakpoint(fileName,Number(bp.dataset.breakline));bp.classList.toggle('set');return;}
   const file=e.target.closest('[data-file]');if(file&&!file.hasAttribute('data-breakline')){
     if(project.files[file.dataset.file]===undefined)return;
@@ -182,7 +197,7 @@ function onClick(e){
   }
   const action=e.target.closest('[data-action]');if(action)doAction(action.dataset.action,e);
   const register=e.target.closest('[data-edit-register]');if(register){const [kind,index]=register.dataset.editRegister.split(':');const values=machine.registers(),slot=kind==='Data'?Number(index):8+Number(index),current=values[slot]??0;const next=prompt(`Set ${kind==='Data'?'D':'A'}${index} (hex, #decimal, or 0xhex)`,hex(current,8));if(next!==null){machine.writeRegister(kind,Number(index),parseAddr(next));drawSimulator();}}
-  const binfile=e.target.closest('[data-bin]');if(binfile){const name=binfile.dataset.bin;tab='easybin';const data=project.binaries[name];if(data){bin.bytes=fromB64(data);bin.base=0;bin.entry=0;bin.sourceName=name;bin.outputLength=undefined;binOffset=0;}render();}
+  const binfile=e.target.closest('[data-bin]');if(binfile){const name=binfile.dataset.bin;tab='easybin';const data=project.binaries[name];if(data&&confirmDiscardBin()){bin.dirty=false;bin.bytes=fromB64(data);bin.base=0;bin.entry=0;bin.sourceName=name;bin.outputLength=undefined;binOffset=0;}render();}
   const addr=e.target.closest('[data-goto]');if(addr){memAddress=Number(addr.dataset.goto)&0xffffff;render();}
   const sw=e.target.closest('[data-switch]');if(sw){const n=Number(sw.dataset.switch);hardware.switches[n]^=1;syncHardwareInputs();render();}
   
@@ -199,7 +214,22 @@ function onChange(e){const t=e.target;
   if(t.id==='bin-base'){bin.base=parseAddr(t.value);render();return;}if(t.id==='bin-entry'){bin.entry=parseAddr(t.value);return;}if(t.id==='bin-format'){bin.format=t.value;return;}if(t.id==='bin-split'){bin.split=Number(t.value);return;}if(t.id==='bin-length'){const length=Math.max(0,parseInt(t.value,16)||0);bin.outputLength=length;$('#bin-end').value=hex(bin.base+length-1,6);return;}
   if(t.id==='show-warnings'){prefs.showWarnings=t.checked;persist();drawBuild();return;}
 }
-function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile=activeFile;editorCursorOffset=t.selectionStart;project.files[activeFile]=t.value;invalidateAssembly();dirty=true;const lines=t.value.split('\n');$('#source-gutter').innerHTML=lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('');$('#cursor-position').textContent=`Ln ${t.value.slice(0,t.selectionStart).split('\n').length}, Col ${t.selectionStart-t.value.lastIndexOf('\n',t.selectionStart-1)}`;if(prefs.autosave)persist();const active=document.querySelector('.active-file');if(active)active.innerHTML=`<span class="fileglyph">X</span> ${escapeHtml(activeFile)} <i>●</i>`;return;}
+function moveBreakpoints(file,before,after){
+  const old=before.split('\n'),now=after.split('\n');
+  let head=0,tail=0;
+  while(head<old.length&&head<now.length&&old[head]===now[head])head++;
+  while(tail<old.length-head&&tail<now.length-head&&old[old.length-1-tail]===now[now.length-1-tail])tail++;
+  const moved=[];
+  for(const key of [...breakpoints]){
+    const split=key.lastIndexOf(':'),line=Number(key.slice(split+1));
+    if(key.slice(0,split)!==file)continue;
+    breakpoints.delete(key);
+    if(line>=old.length-tail)moved.push(line+now.length-old.length);
+    else if(line<now.length-tail)moved.push(line);
+  }
+  for(const line of moved)breakpoints.add(`${file}:${line}`);
+}
+function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile=activeFile;editorCursorOffset=t.selectionStart;moveBreakpoints(activeFile,project.files[activeFile]??'',t.value);project.files[activeFile]=t.value;invalidateAssembly();dirty=true;const lines=t.value.split('\n');$('#source-gutter').innerHTML=lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('');$('#cursor-position').textContent=`Ln ${t.value.slice(0,t.selectionStart).split('\n').length}, Col ${t.selectionStart-t.value.lastIndexOf('\n',t.selectionStart-1)}`;if(prefs.autosave)persist();const active=document.querySelector('.active-file');if(active)active.innerHTML=`<span class="fileglyph">X</span> ${escapeHtml(activeFile)} <i>●</i>`;return;}
 if(t.id==='bin-srecord'){bin.text=t.value;}}
 function onKeyDown(e){if(e.key==='Enter'&&e.target.id==='memory-address-input'){e.preventDefault();doAction('mem-go');return;}if(e.key==='Enter'&&e.target.id==='bin-goto'){e.preventDefault();doAction('bin-goto');return;}if(e.key==='Escape')document.body.classList.remove('output-expanded');if(!simulatorShortcuts&&tab==='simulator')return;if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();command('Save');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='o'){e.preventDefault();command('Open files…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();command('Find…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='h'){e.preventDefault();command('Replace…');}else if(e.key==='F9'){e.preventDefault();assemble();}else if(e.key==='F5'){e.preventDefault();runProgram();}else if(e.key==='F10'){e.preventDefault();stepOver();}else if(e.key==='F11'){e.preventDefault();stepInto();}else if(e.target.id==='source-editor'&&e.key==='Tab'){e.preventDefault();const p=e.target.selectionStart;e.target.setRangeText(' '.repeat(prefs.tabSize),p,e.target.selectionEnd,'end');e.target.dispatchEvent(new Event('input',{bubbles:true}));}}
 function closeMenus(){document.querySelectorAll('.menu-toggle.show').forEach(toggle=>Dropdown.getInstance(toggle)?.hide());}
@@ -207,10 +237,15 @@ function command(name){switch(name){case 'New source':newSource();break;case 'Op
 function doAction(action,e){switch(action){case 'toggle-sidebar':prefs.sidebarVisible=!prefs.sidebarVisible;persist();render();break;case 'download-artifact':if(artifactType==='srecord'&&binaryAssembly)download(`${activeFile.replace(/\.X68$/i,'')}.S68`,binaryAssembly.srec,'text/plain');else if(artifactType==='listing')download(`${activeFile.replace(/\.X68$/i,'')}.L68`,artifactText('listing'),'text/plain');else download(`${activeFile.replace(/\.X68$/i,'')}.SYM`,artifactText('symbols'),'text/plain');break;case 'toggle-build':buildOpen=!buildOpen;drawBuild();break;case 'run':running?pauseProgram():runProgram();break;case 'run-to':runToCursor();break;case 'step-over':stepOver();break;case 'step-into':stepInto();break;case 'undo':undoStep();break;case 'reload':restartProgram();break;case 'clear-console':consoleText='';textCursor=[0,0];drawSimulator();break;case 'download-log':download('sim68k.log',consoleText,'text/plain');break;case 'clear-trace':traceEntries=[];render();break;case 'clear-graphics':graphics.clear();render();break;case 'mem-go':memAddress=parseAddr($('#memory-address-input').value)&0xffffff;render();break;case 'mem-back':memAddress=Math.max(0,memAddress-16);render();break;case 'mem-forward':memAddress=Math.min(0xfffff0,memAddress+16);render();break;case 'mem-pageback':memAddress=Math.max(0,memAddress-memoryRows*16);render();break;case 'mem-pageforward':memAddress=Math.min(0xfffff0,memAddress+memoryRows*16);render();break;case 'mem-fill':fillMemory();break;case 'mem-copy':copyMemory();break;case 'mem-save':saveMemory();break;case 'stack-up':stackOffset-=24;render();break;case 'stack-down':stackOffset+=24;render();break;case 'stack-home':stackOffset=0;render();break;case 'clear-breakpoints':breakpoints.clear();persist();render();break;case 'reset-hardware':if(machine.status()===Status.Interrupt)return;hardware={switches:Array(8).fill(0),buttons:Array(8).fill(0),leds:Array(8).fill(0),ledMask:0,seven:Array(8).fill(0),sevenValue:0};syncHardwareInputs();if(machine.cpu)machine.writeMemory(0xe00000,new Uint8Array(17));machine.syncHardwareOutputs();syncHardwareView();render();break;case 'set-leds':setLedMask(parseAddr($('#led-mask').value));break;case 'set-seven':setSeven(parseAddr($('#seven-value').value));break;case 'copy-symbols':copyText(artifactText('symbols'),'Symbol table copied');break;case 'bin-new':newBinary();break;case 'bin-open':$('#bin-file-input').click();break;case 'bin-load-srec':loadSrecText();break;case 'bin-save-srec':saveSrec();break;case 'bin-goto':binOffset=Math.max(0,parseAddr($('#bin-goto').value)-bin.base)&~15;render();break;case 'bin-back':binOffset=Math.max(0,binOffset-16);render();break;case 'bin-next':binOffset=Math.min(Math.max(0,bin.bytes.length-1)&~15,binOffset+16);render();break;case 'bin-fill':fillBinRange();break;case 'bin-copy':copyBin();break;case 'bin-export-bin':exportBin();break;case 'bin-export-split':exportSplit();break;case 'close-dialog':$('#dialog').close();break;}}
 function toggleBreakpoint(file,line){const key=`${file}:${line}`;breakpoints.has(key)?breakpoints.delete(key):breakpoints.add(key);persist();const count=document.querySelector('.sim-tabs [data-simview="breakpoints"] span');if(count)count.textContent=breakpoints.size;}
 function showSimView(view){tab='simulator';simView=view;render();}
-function newSource(){const name=prompt('Source filename','UNTITLED.X68');if(!name)return;let filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;invalidateAssembly();project.files[filename]='';activeFile=filename;dirty=false;persist();render();$('#source-editor').focus();}
-function closeFile(){invalidateAssembly();const names=Object.keys(project.files);if(names.length<2){project.files[activeFile]='';dirty=false;}else{delete project.files[activeFile];activeFile=Object.keys(project.files)[0];}persist();render();}
+function confirmReplace(name,content){
+  const current=Object.hasOwn(project.files,name)?project.files[name]:Object.hasOwn(project.binaries,name)?project.binaries[name]:undefined;
+  return current===undefined||current===content||current===''||confirm(`Replace the existing file ${name}?`);
+}
+function confirmDiscardBin(){return !bin.dirty||confirm('Discard unexported EASyBIN edits?');}
+function newSource(){const name=prompt('Source filename','UNTITLED.X68');if(!name)return;let filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;if(!confirmReplace(filename))return;invalidateAssembly();project.files[filename]='';activeFile=filename;dirty=false;persist();render();$('#source-editor').focus();}
+function closeFile(){const names=Object.keys(project.files);if(project.files[activeFile]&&!confirm(names.length<2?`Erase the contents of ${activeFile}?`:`Delete ${activeFile} from the project?`))return;invalidateAssembly();for(const key of [...breakpoints])if(key.slice(0,key.lastIndexOf(':'))===activeFile)breakpoints.delete(key);if(names.length<2){project.files[activeFile]='';dirty=false;}else{delete project.files[activeFile];activeFile=Object.keys(project.files)[0];}persist();render();}
 function saveCurrent(){persist();dirty=false;const text=project.files[activeFile]??'';download(activeFile,text,'text/plain');setStatus(`${activeFile} saved`);render();}
-function saveAs(){const name=prompt('Save source as',activeFile);if(!name)return;const filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;const source=project.files[activeFile];invalidateAssembly();project.files[filename]=source;activeFile=filename;saveCurrent();}
+function saveAs(){const name=prompt('Save source as',activeFile);if(!name)return;const filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;const source=project.files[activeFile];if(filename!==activeFile&&!confirmReplace(filename,source))return;invalidateAssembly();project.files[filename]=source;activeFile=filename;saveCurrent();}
 function downloadProject(){const payload={format:'easy68k-project',version:1,name:project.name,files:project.files,binaries:project.binaries};download(`${project.name.replace(/[^\w.-]+/g,'_')}.easy68k.json`,JSON.stringify(payload,null,2),'application/json');}
 async function loadProject(e){
   const f=e.target.files[0];if(!f)return;
@@ -220,14 +255,15 @@ async function loadProject(e){
     if(data?.format!=='easy68k-project'||!validMap(data.files,value=>typeof value==='string')||!Object.keys(data.files).length||
       (data.binaries!==undefined&&!validMap(data.binaries,value=>typeof value==='string')))throw new Error('Unrecognized or empty project file');
     for(const value of Object.values(data.binaries||{}))fromB64(value);
+    if(!confirm('Replace the current project? Export it first if you want to keep it.')){e.target.value='';return;}
     invalidateAssembly();project.name=typeof data.name==='string'&&data.name?data.name:f.name;
     project.files=data.files;project.binaries=data.binaries||{};activeFile=Object.keys(project.files)[0];
     breakpoints.clear();dirty=false;persist();render();setStatus(`Opened ${project.name}`);
   }catch(err){showToast(`Could not open project: ${err.message}`);}
   e.target.value='';
 }
-async function loadSourceFiles(e){invalidateAssembly();binOffset=0;const files=[...e.target.files];for(const f of files){const ext=f.name.split('.').pop().toLowerCase();if(['s68','s19','s28','s37','srec'].includes(ext)){const parsed=parseSRecord(await f.text());if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}bin={...bin,bytes:denseBytes(parsed.bytes),base:parsed.startAddress,entry:parsed.entryPoint,sourceName:f.name,outputLength:undefined,format:Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1',text:await f.text()};tab='easybin';continue;}if(ext==='bin'){const bytes=new Uint8Array(await f.arrayBuffer());project.binaries[f.name]=toB64(bytes);bin={...bin,bytes,base:0,entry:0,sourceName:f.name,outputLength:undefined};tab='easybin';continue;}project.files[f.name]=await f.text();activeFile=f.name;tab='editor';}dirty=false;persist();render();setStatus(`Opened ${files.length} file${files.length===1?'':'s'}`);e.target.value='';}
-async function loadDataFiles(e){invalidateAssembly();for(const f of e.target.files){project.binaries[f.name]=toB64(new Uint8Array(await f.arrayBuffer()));}persist();render();setStatus(`Added ${e.target.files.length} project data file${e.target.files.length===1?'':'s'}`);e.target.value='';}
+async function loadSourceFiles(e){invalidateAssembly();binOffset=0;const files=[...e.target.files];for(const f of files){const ext=f.name.split('.').pop().toLowerCase();if(['s68','s19','s28','s37','srec'].includes(ext)){const parsed=parseSRecord(await f.text());if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes:denseBytes(parsed.bytes),base:parsed.startAddress,entry:parsed.entryPoint,sourceName:f.name,outputLength:undefined,format:Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1',text:await f.text()};tab='easybin';continue;}if(ext==='bin'){const bytes=new Uint8Array(await f.arrayBuffer());if(!confirmReplace(f.name,toB64(bytes)))continue;project.binaries[f.name]=toB64(bytes);if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes,base:0,entry:0,sourceName:f.name,outputLength:undefined};tab='easybin';continue;}const content=await f.text();if(!confirmReplace(f.name,content))continue;project.files[f.name]=content;activeFile=f.name;tab='editor';}dirty=false;persist();render();setStatus(`Opened ${files.length} file${files.length===1?'':'s'}`);e.target.value='';}
+async function loadDataFiles(e){invalidateAssembly();for(const f of e.target.files){const data=toB64(new Uint8Array(await f.arrayBuffer()));if(confirmReplace(f.name,data))project.binaries[f.name]=data;}persist();render();setStatus(`Added ${e.target.files.length} project data file${e.target.files.length===1?'':'s'}`);e.target.value='';}
 function b64ToBytes(s){if(typeof s==='string'){const binary=atob(s);return Uint8Array.from(binary,c=>c.charCodeAt(0));}if(Array.isArray(s))return Uint8Array.from(s);return new Uint8Array();}
 function fromB64(s){return b64ToBytes(s)}function toB64(bytes){let bin='';for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin)}
 
@@ -243,7 +279,7 @@ async function assemble() {
   const version = buildVersion, entryFile = activeFile;
   const files = { ...project.files }, binaries = { ...project.binaries };
   const settings = { historySize: prefs.historySize, bitFields: !!prefs.bitFields };
-  building = true; diagnostics = []; traceEntries = []; runBudget = 0; buildOpen = true;
+  building = true; diagnostics = []; traceEntries = []; executed = 0; runBudget = 0; buildOpen = true;
   setStatus('Assembling source…'); drawBuild(); drawDockArtifact(); drawSimulator();
   try {
     const response = await fetch('/api/assemble', {
@@ -284,10 +320,10 @@ async function assemble() {
 }
 
 function render(){const editor=$('#source-editor');if(editor&&editorCursorFile===activeFile)editorCursorOffset=editor.selectionStart;renderApp();}
-function drawSimulator(){document.querySelectorAll('.sim-actions button').forEach(button=>{button.disabled=!assembled||building||!machine.cpu;});const runButton=document.querySelector('.run-button');if(runButton)runButton.textContent=running?'⏸ Pause':'▶ Run';const status=document.querySelector('#sim-status');if(status){status.textContent=simStatusText();status.classList.toggle('running',running);}const pc=machine.cpu?.getPc()??0;const p=document.querySelector('#sim-pc');if(p)p.textContent=machine.cpu?fmtAddr(pc):'—';const cp=document.querySelector('#cpu-pc');if(cp)cp.textContent=machine.cpu?fmtAddr(pc):'—';const cycles=document.querySelector('#cycles');if(cycles)cycles.textContent=`${traceEntries.reduce((a,x)=>a+x.cycles,0).toLocaleString()} est.`;const regs=document.querySelector('#cpu-registers');if(regs){const values=machine.registers();regs.innerHTML=Array.from({length:16},(_,i)=>{const name=i<8?`D${i}`:`A${i-8}`;const kind=i<8?'Data':'Address';const index=i<8?i:i-8;const value=values[i]??0;return `<button class="register-cell" ${!assembled||machine.status()===Status.Interrupt?'disabled':''} data-edit-register="${kind}:${index}" title="Click to edit ${name}"><span>${name}</span><b>${hex(value,8)}</b><small>${value|0}</small></button>`}).join('');}
+function drawSimulator(){document.querySelectorAll('.sim-actions button').forEach(button=>{button.disabled=!assembled||building||!machine.cpu;});const runButton=document.querySelector('.run-button');if(runButton)runButton.textContent=running?'⏸ Pause':'▶ Run';const status=document.querySelector('#sim-status');if(status){status.textContent=simStatusText();status.classList.toggle('running',running);}const pc=machine.cpu?.getPc()??0;const p=document.querySelector('#sim-pc');if(p)p.textContent=machine.cpu?fmtAddr(pc):'—';const cp=document.querySelector('#cpu-pc');if(cp)cp.textContent=machine.cpu?fmtAddr(pc):'—';const count=document.querySelector('#executed');if(count)count.textContent=executed.toLocaleString();const regs=document.querySelector('#cpu-registers');if(regs){const values=machine.registers();regs.innerHTML=Array.from({length:16},(_,i)=>{const name=i<8?`D${i}`:`A${i-8}`;const kind=i<8?'Data':'Address';const index=i<8?i:i-8;const value=values[i]??0;return `<button class="register-cell" ${!assembled||machine.status()===Status.Interrupt?'disabled':''} data-edit-register="${kind}:${index}" title="Click to edit ${name}"><span>${name}</span><b>${hex(value,8)}</b><small>${value|0}</small></button>`}).join('');}
 const flags=document.querySelector('#cpu-flags');if(flags){const f=machine.flags();flags.innerHTML=['T','S','I','X','N','Z','V','C'].map(k=>`<span class="cpu-flag ${f[k]?'set':''}"><b>${k}</b><i>${typeof f[k]==='boolean'?(f[k]?1:0):f[k]}</i></span>`).join('');const sr=document.querySelector('#sr-value');if(sr)sr.textContent=hex(machine.cpu?.getSr()??0x2700,4);const sup=document.querySelector('#supervisor-state');if(sup)sup.textContent=f.S?'YES':'NO';}
 const registers=document.querySelector('#cpu-registers');if(registers)enhanceBootstrap(registers);
-const content=document.querySelector('#sim-content');if(content&&!(simView==='memory'&&!memoryLive&&running)){content.innerHTML=simViewMarkup();enhanceBootstrap(content);}const con=document.querySelector('#sim-console');if(con){con.textContent=consoleText||'Program output and simulator messages appear here.';con.scrollTop=con.scrollHeight;}const consolePane=document.querySelector('.sim-console'),form=document.querySelector('#terminal-form');if(pendingRead&&!form)consolePane?.insertAdjacentHTML('beforeend','<form id="terminal-form"><input id="terminal-input" placeholder="Type a response and press Enter…" autocomplete="off"><button>Send input</button></form>');else if(!pendingRead&&form)form.remove();if(pendingRead)enhanceBootstrap(consolePane);const input=document.querySelector('#terminal-input');if(input&&pendingRead){input.placeholder=machine.cpu?.getInputSettings().prompt?'Type a response and press Enter…':'';input.focus();}
+const content=document.querySelector('#sim-content');if(content&&!(simView==='memory'&&!memoryLive&&running)){content.innerHTML=simViewMarkup();enhanceBootstrap(content);if(simView==='source'&&tab==='simulator')content.querySelector('.pc-line')?.scrollIntoView({block:'nearest'});}const con=document.querySelector('#sim-console');if(con){con.textContent=consoleText||'Program output and simulator messages appear here.';con.scrollTop=con.scrollHeight;}const consolePane=document.querySelector('.sim-console'),form=document.querySelector('#terminal-form');if(pendingRead&&!form)consolePane?.insertAdjacentHTML('beforeend','<form id="terminal-form"><input id="terminal-input" placeholder="Type a response and press Enter…" autocomplete="off"><button>Send input</button></form>');else if(!pendingRead&&form)form.remove();if(pendingRead)enhanceBootstrap(consolePane);const input=document.querySelector('#terminal-input');if(input&&pendingRead){input.placeholder=machine.cpu?.getInputSettings().prompt?'Type a response and press Enter…':'';input.focus();}
 const canvas=document.querySelector('#graphics-canvas');if(canvas&&outputCanvas){const ctx=canvas.getContext('2d');ctx.drawImage(graphics.front,0,0,canvas.width,canvas.height);}
 }
 async function cpuStep() {
@@ -296,13 +332,14 @@ async function cpuStep() {
   const inst = machine.next(), before = cpu.getPc(), generation = taskGeneration;
   try {
     let status = machine.step();
-    traceEntries.push({ pc: before, address: inst?.address ?? before, source: inst?.source ?? '(no source)', cycles: 4 });
+    traceEntries.push({ pc: before, address: inst?.address ?? before, source: inst?.source ?? '(no source)' });
+    executed++;
     if (traceEntries.length > 3000) traceEntries.shift();
     const interrupt = machine.pendingInterrupt();
     if (status === Status.Interrupt && interrupt) {
       const id=cpu.getUndoHistory(1)[0]?.id;
       if(id!==undefined){hostHistory.set(id,captureHostState());while(hostHistory.size>prefs.historySize)hostHistory.delete(hostHistory.keys().next().value);}
-      drawSimulator();
+      if (!running || interrupt.type === 'Delay') drawSimulator();
       const answer = await handleInterrupt(interrupt);
       if (machine.cpu !== cpu || generation !== taskGeneration) return Status.Terminated;
       if (answer) { machine.answer(answer); status = machine.status(); if(!running)drawSimulator(); }
@@ -322,7 +359,7 @@ async function cpuStep() {
     running = false; return Status.TerminatedWithException;
   }
 }
-function breakAtCurrent() { const loc=machine.next()?.location;return !!loc&&(breakpoints.has(`${loc.file}:${loc.line}`)||tempBreakpoint===`${loc.file}:${loc.line}`); }
+function breakAtCurrent() { if(!breakpoints.size&&!tempBreakpoint)return false;const loc=machine.next()?.location;return !!loc&&(breakpoints.has(`${loc.file}:${loc.line}`)||tempBreakpoint===`${loc.file}:${loc.line}`); }
 let pausedBreakpoint = null;
 async function ensureProgram() {
   if (building) return false;
@@ -340,10 +377,10 @@ async function runProgram() {
 }
 async function runChunk(version) {
   if (!running || version !== executionVersion) return;
-  const limit = runMode === 'trace' ? 1 : 180;
-  for (let i = 0; i < limit && running && version === executionVersion; i++) {
-    const loc = machine.next()?.location;
+  const limit = runMode === 'trace' ? 1 : Infinity, deadline = performance.now() + 12;
+  for (let i = 0; i < limit && running && version === executionVersion && (i === 0 || performance.now() < deadline); i++) {
     if (breakAtCurrent() && !skipBreakpointOnce) {
+      const loc = machine.next().location;
       running = false; pausedBreakpoint = `${loc.file}:${loc.line}`;
       appendConsole(`\nBreakpoint at ${loc.file}:${loc.line + 1}\n`); break;
     }
@@ -355,11 +392,11 @@ async function runChunk(version) {
     if (runBudget >= 10000000) { running = false; appendConsole('\nExecution stopped at the 10,000,000-instruction safety limit.\n'); }
   }
   if (!running && !resumeAfterInput) cleanupTemporaryBreakpoint();
-  drawSimulator();
+  if (!running || runMode === 'trace' || performance.now() - lastDraw >= 50) { lastDraw = performance.now(); drawSimulator(); }
   if (running && version === executionVersion) runTimer = setTimeout(() => runChunk(version), runMode === 'trace' ? (Number(prefs.traceDelay) || 140) : 0);
 }
 function currentBreakpointKey(){const loc=machine.next()?.location;return loc?`${loc.file}:${loc.line}`:null;}
-let skipBreakpointOnce=false,tempBreakpoint=null;
+let lastDraw=0,skipBreakpointOnce=false,tempBreakpoint=null;
 function cleanupTemporaryBreakpoint(){tempBreakpoint=null;}
 
 function pauseProgram() {
@@ -401,7 +438,7 @@ function undoStep() {
   if (!machine.cpu?.canUndo()) return;
   taskGeneration++;pendingRead=false;resumeAfterInput=false;pausedBreakpoint=null;
   pauseProgram();
-  try { const step=machine.cpu.getUndoHistory(1)[0];machine.undo();if(step?.kind==='instruction')traceEntries.pop();const host=hostHistory.get(step?.id);if(host){restoreHostState(host);hostHistory.delete(step.id);}machine.syncHardwareOutputs(); syncHardwareView(); render(); setStatus('Last step undone'); }
+  try { const step=machine.cpu.getUndoHistory(1)[0];machine.undo();if(step?.kind==='instruction'){traceEntries.pop();executed--;}const host=hostHistory.get(step?.id);if(host){restoreHostState(host);hostHistory.delete(step.id);}machine.syncHardwareOutputs(); syncHardwareView(); render(); setStatus('Last step undone'); }
   catch (err) { showToast(err.message || String(err)); }
 }
 function resetRuntime() {
@@ -414,7 +451,7 @@ function resetRuntime() {
 function restartProgram() {
   pauseProgram();
   if (!machine.program) { assemble(); return; }
-  taskGeneration++;machine.restart(); traceEntries = []; consoleText = 'Program reloaded.\n'; resetRuntime();
+  taskGeneration++;machine.restart(); traceEntries = []; executed = 0; consoleText = 'Program reloaded.\n'; resetRuntime();
   drawSimulator(); setStatus('Program reloaded');
 }
 function sendTerminalInput() {
@@ -454,7 +491,9 @@ const openHandles=new Map();
 function captureHostState(){return {consoleText,textCursor:[...textCursor],queue:[...keyboard.queue],handles:new Map([...openHandles].map(([id,file])=>[id,{...file}])),files:{...project.files},binaries:{...project.binaries}};}
 function restoreHostState(state){consoleText=state.consoleText;textCursor=[...state.textCursor];keyboard.queue=[...state.queue];openHandles.clear();for(const [id,file]of state.handles)openHandles.set(id,{...file});project.files={...state.files};project.binaries={...state.binaries};persist();}
 function projectFileBytes(name){if(Object.hasOwn(project.binaries,name))return fromB64(project.binaries[name]);if(Object.hasOwn(project.files,name))return new TextEncoder().encode(project.files[name]);return null;}
-function putProjectFile(name,bytes){if(Object.hasOwn(project.files,name)){const text=new TextDecoder('utf-8',{fatal:true});try{project.files[name]=text.decode(bytes);delete project.binaries[name];persist();return;}catch{delete project.files[name];}}project.binaries[name]=toB64(bytes);persist();}
+// Simulated programs may read editor sources but never change them.
+const isSourceFile=name=>Object.hasOwn(project.files,name);
+function putProjectFile(name,bytes){project.binaries[name]=toB64(bytes);persist();}
 async function handleInterrupt(interrupt){const type=interrupt.type;let result={type};switch(type){
 case 'DisplayStringWithCRLF':displayText(`${interrupt.value}\n`);return result;
 case 'DisplayStringWithoutCRLF':displayText(interrupt.value);return result;
@@ -495,14 +534,14 @@ case 'FloodFill':graphics.floodFill(...interrupt.value,graphicsState.fillColor);
 case 'SetDrawingMode':graphics.setMode(interrupt.value);drawGraphics();return result;
 case 'SetSimulatorShortcuts':simulatorShortcuts=interrupt.value===0;return result;
 case 'Repaint':graphics.present();drawGraphics();return result;
-case 'OpenFile':{const name=interrupt.value,bytes=projectFileBytes(name);if(!bytes)return {type,value:null};const handle=allocateHandle({name,bytes,position:0,readOnly:false});return {type,value:handle===null?null:{handle,read_only:false}};}
-case 'NewFile':{const name=interrupt.value;const handle=allocateHandle({name,bytes:new Uint8Array(),position:0,readOnly:false});if(handle!==null)putProjectFile(name,new Uint8Array());return {type,value:handle};}
+case 'OpenFile':{const name=interrupt.value,bytes=projectFileBytes(name);if(!bytes)return {type,value:null};const handle=allocateHandle({name,bytes,position:0,readOnly:isSourceFile(name)});return {type,value:handle===null?null:{handle,read_only:isSourceFile(name)}};}
+case 'NewFile':{const name=interrupt.value;if(isSourceFile(name))return {type,value:null};const handle=allocateHandle({name,bytes:new Uint8Array(),position:0,readOnly:false});if(handle!==null)putProjectFile(name,new Uint8Array());return {type,value:handle};}
 case 'ReadFile':{const f=openHandles.get(interrupt.value.handle);if(!f)return {type,value:null};const data=f.bytes.slice(f.position,f.position+interrupt.value.count);f.position+=data.length;return {type,value:data};}
 case 'WriteFile':{const f=openHandles.get(interrupt.value.handle);if(!f||f.readOnly)return {type,value:false};const {bytes}=interrupt.value,n=Math.max(0,f.position);const joined=new Uint8Array(Math.max(f.bytes.length,n+bytes.length));joined.set(f.bytes);joined.set(bytes,n);f.bytes=joined;f.position+=bytes.length;putProjectFile(f.name,joined);return {type,value:true};}
 case 'PositionFile':{const f=openHandles.get(interrupt.value.handle);if(!f||interrupt.value.offset<0)return {type,value:false};f.position=interrupt.value.offset;return {type,value:true};}
 case 'CloseFile':{const ok=openHandles.delete(interrupt.value);return {type,value:ok};}
 case 'CloseAllFiles':openHandles.clear();return {type,value:true};
-case 'DeleteFile':{const name=interrupt.value;const ok=Object.hasOwn(project.files,name)||Object.hasOwn(project.binaries,name);delete project.files[name];delete project.binaries[name];persist();return {type,value:ok};}
+case 'DeleteFile':{const name=interrupt.value;const ok=!isSourceFile(name)&&Object.hasOwn(project.binaries,name);if(ok)delete project.binaries[name];persist();return {type,value:ok};}
 case 'FileExists':return {type,value:projectFileBytes(interrupt.value)?'Writable':'Missing'};
 case 'FileDialog':{const path=prompt(`${interrupt.value.mode} file`,interrupt.value.path||'');return {type,value:path||null};}
 case 'PlaySound':case 'PlaySoundDirectX':{const data=projectFileBytes(interrupt.value);return {type,value:await playWave(data)};}
@@ -602,9 +641,9 @@ function applyFindForm(){
 function applyEditorSettings(){prefs.fontSize=Math.max(10,Math.min(24,Number($('#pref-font').value)||13));prefs.tabSize=Number($('#pref-tabs').value)||4;prefs.editorTheme=$('#pref-theme').value;prefs.autosave=$('#pref-autosave').checked;persist();$('#dialog').close();render();}
 function applySimSettings(){const oldBitFields=prefs.bitFields;const oldHistory=prefs.historySize;prefs.historySize=Number($('#pref-history').value)||2000;prefs.traceDelay=Number($('#pref-trace-delay').value)||140;prefs.exceptions=$('#pref-exceptions').checked;prefs.bitFields=$('#pref-bitfields').checked;persist();$('#dialog').close();if(oldBitFields!==prefs.bitFields||oldHistory!==prefs.historySize){invalidateAssembly();setStatus('Simulator settings changed. Reassemble to apply.');}drawSimulator();}
 function showHelp(topic='quick'){let body;if(topic==='instructions')body=`<p>The assembler supports a broad Motorola 68000 instruction set: MOVE/MOVEA/MOVEM/MOVEP, arithmetic and compare operations, shifts and rotates, bit operations, BCD operations, all condition branches, DBcc/Scc, exceptions, and stack/control instructions. Enable 68020 assembly to export bit-field operations; the teaching simulator supports 68000 instructions.</p><p>Directives include ORG, EQU, SET, DC, DCB, DS, END, REG, FAIL, SIMHALT, SECTION, OFFSET, INCLUDE, INCBIN, OPT, LIST, NOLIST, and PAGE. Macro and conditional assembly directives are supported by the assembler.</p><p>Assembled programs can be saved as Motorola S-records, opened by Sim68K, and exported through EASyBIN.</p>`;else if(topic==='about')body=`<p>Web68K brings the editor, assembler, simulator, and EASyBIN file utility into one browser workspace.</p><p>Original EASy68K authors: Tim Larson, Paul McKee, Charles Kelly, and Eric Nelson. This browser edition uses the open source s68k teaching assembler/interpreter for interactive execution and a Motorola-syntax assembler for standard S-record output.</p><p>Project files and settings are saved in this browser. Export a project JSON file to move it to another browser.</p>`;else body=`<h3>Editor</h3><p>Open and save .X68 files, keep multiple source and binary project files, use find/replace, comment selection, breakpoints, and print source. Ctrl+S saves, Ctrl+O opens, Ctrl+F finds, Ctrl+H replaces, and F9 assembles.</p><h3>Assembler</h3><p>Assemble the full source file and its includes. Review line-specific diagnostics and the listing. Save a standard Motorola S-record from the build output.</p><h3>Simulator</h3><p>Run, run to cursor, step over, trace into, pause, reload, and rewind. Click dots in the source gutter to set breakpoints. Open the Memory, Stack, Hardware, Output, Trace, and Symbol views from the simulator tabs.</p><h3>Memory</h3><p>Enter a 24-bit address, page by row or page, edit visible bytes, fill a range, copy a dump, or save a memory range as binary. Memory edits participate in the simulator's rewind history.</p><h3>EASyBIN</h3><p>Load S-records or binary files, edit bytes, adjust start/entry/end/length, select S1/S2/S3 output, split a binary into 1, 2, or 4 byte lanes, then export records or binary files.</p><h3>TRAP #15</h3><p>Text, keyboard input, graphics, basic file I/O, time, mouse state, and WAV playback are handled by the browser simulator.</p>`;showDialog(topic==='about'?'About Web68K':topic==='instructions'?'68000 instruction set':'Web68K Workbench',`${body}<div class="dialog-actions"><button data-action="close-dialog">Close</button></div>`);}
-function newBinary(){binOffset=0;bin={bytes:new Uint8Array(),base:0,entry:0,format:'S1',sourceName:'',text:'',split:1,dirty:false};tab='easybin';render();}
-async function loadBinFiles(e){for(const f of e.target.files){const ext=f.name.split('.').pop().toLowerCase();if(ext==='bin'){binOffset=0;bin.outputLength=undefined;bin.bytes=new Uint8Array(await f.arrayBuffer());bin.base=parseAddr($('#bin-base')?.value||'0');bin.entry=bin.base;bin.sourceName=f.name;bin.text='';bin.dirty=false;}else{const text=await f.text(),parsed=parseSRecord(text);if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}const bytes=denseBytes(parsed.bytes);binOffset=0;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.sourceName=f.name;bin.text=text;bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';bin.dirty=false;}}tab='easybin';render();e.target.value='';}
-function loadSrecText(){const input=$('#bin-srecord');if(!input.value.trim()){showToast('Paste S-record lines into the text area first.');input.focus();return;}const parsed=parseSRecord(input.value);if(parsed.errors.length){showToast(`Line ${parsed.errors[0].line}: ${parsed.errors[0].message}`);return;}let bytes;try{bytes=denseBytes(parsed.bytes);}catch(error){showToast(error.message);return;}binOffset=0;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.text=input.value;bin.sourceName='Pasted S-record';bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';render();}
+function newBinary(){if(!confirmDiscardBin())return;binOffset=0;bin={bytes:new Uint8Array(),base:0,entry:0,format:'S1',sourceName:'',text:'',split:1,dirty:false};tab='easybin';render();}
+async function loadBinFiles(e){if(!confirmDiscardBin()){e.target.value='';return;}for(const f of e.target.files){const ext=f.name.split('.').pop().toLowerCase();if(ext==='bin'){binOffset=0;bin.outputLength=undefined;bin.bytes=new Uint8Array(await f.arrayBuffer());bin.base=parseAddr($('#bin-base')?.value||'0');bin.entry=bin.base;bin.sourceName=f.name;bin.text='';bin.dirty=false;}else{const text=await f.text(),parsed=parseSRecord(text);if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}const bytes=denseBytes(parsed.bytes);binOffset=0;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.sourceName=f.name;bin.text=text;bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';bin.dirty=false;}}tab='easybin';render();e.target.value='';}
+function loadSrecText(){const input=$('#bin-srecord');if(!input.value.trim()){showToast('Paste S-record lines into the text area first.');input.focus();return;}if(!confirmDiscardBin())return;const parsed=parseSRecord(input.value);if(parsed.errors.length){showToast(`Line ${parsed.errors[0].line}: ${parsed.errors[0].message}`);return;}let bytes;try{bytes=denseBytes(parsed.bytes);}catch(error){showToast(error.message);return;}binOffset=0;bin.dirty=false;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.text=input.value;bin.sourceName='Pasted S-record';bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';render();}
 function binaryOutput(){
   const base=parseAddr($('#bin-base')?.value??bin.base);
   const end=parseAddr($('#bin-end')?.value??(bin.base+bin.bytes.length-1));
@@ -616,13 +655,13 @@ function saveSrec(){
     const base=parseAddr($('#bin-base')?.value??bin.base),entry=parseAddr($('#bin-entry')?.value??bin.entry);
     const text=toSRecord(binaryOutput(),base,entry,bin.format);bin.text=text;$('#bin-srecord').value=text;
     const ext=({S1:'s68',S2:'s28',S3:'s37'})[bin.format];
-    download(`${basename(bin.sourceName||'output')}.${ext}`,text,'text/plain');showToast('S-record saved.');
+    download(`${basename(bin.sourceName||'output')}.${ext}`,text,'text/plain');bin.dirty=false;showToast('S-record saved.');
   } catch(err){showToast(err.message||String(err));}
 }
 function basename(name){return name.replace(/\.[^.]+$/,'').replace(/[^\w.-]+/g,'_');}
 function exportBin(){
   if(!bin.bytes.length){showToast('No bytes to export.');return;}
-  try{download(`${basename(bin.sourceName||'output')}.bin`,binaryOutput());}catch(err){showToast(err.message);}
+  try{download(`${basename(bin.sourceName||'output')}.bin`,binaryOutput());bin.dirty=false;}catch(err){showToast(err.message);}
 }
 function exportSplit(){
   if(!bin.bytes.length){showToast('No bytes to export.');return;}

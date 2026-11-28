@@ -151,3 +151,17 @@ test('Vite development server exposes the same assembly API', async () => {
     assert.equal(response.status, 200); assert.equal((await response.json()).ok, true);
   } finally { await server.close(); }
 });
+
+test('a label on its own line assembles', async () => {
+  for (const label of ['START', 'START ; entry', 'START:']) {
+    const result = await assemble(` ORG $1000\n${label}\n NOP\n END START`);
+    assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+    assert.equal(result.entry, 0x1000);
+  }
+});
+
+test('multi-megabyte output does not overflow the stack', async () => {
+  const result = await assemble(' ORG $1000\nSTART NOP\n DCB.B $600000,1\n END START');
+  assert.equal(result.ok, true);
+  assert.equal(result.bytes, 0x600002);
+});

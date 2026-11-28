@@ -11,7 +11,10 @@ function easToVasm(source, entrySymbol) {
     const parsed = S68k.parseLine(line);
     if (parsed.kind === 'blank' || parsed.kind === 'comment') return line;
     const operation = parsed.operation;
-    if (!operation) return line.trimStart().startsWith('*') ? line : `\t${line.trim()}`;
+    if (!operation) {
+      if (parsed.label) return `${parsed.label.name}:`;
+      return line.trimStart().startsWith('*') ? line : `\t${line.trim()}`;
+    }
     const raw = line.slice(operation.nameSpan.start, line.length);
     let converted = raw;
     if (/^SIMHALT\b/i.test(raw.trim())) converted = raw.replace(/^\s*SIMHALT\b/i, 'ILLEGAL');
@@ -118,13 +121,13 @@ export async function assembleApi(body) {
     let start = null, previous = -2, chunk = [];
     for (const [address, byte] of [...parsed.bytes].sort(([a], [b]) => a - b)) {
       if (address !== previous + 1 && chunk.length) {
-        chunks.push(...encodeSrec(Uint8Array.from(chunk), start, entry, type).split('\r\n').slice(1, -1));
+        for (const record of encodeSrec(Uint8Array.from(chunk), start, entry, type).split('\r\n').slice(1, -1)) chunks.push(record);
         chunk = [];
       }
       if (!chunk.length) start = address;
       chunk.push(byte); previous = address;
     }
-    if (chunk.length) chunks.push(...encodeSrec(Uint8Array.from(chunk), start, entry, type).split('\r\n').slice(1, -1));
+    if (chunk.length) for (const record of encodeSrec(Uint8Array.from(chunk), start, entry, type).split('\r\n').slice(1, -1)) chunks.push(record);
     const framing = encodeSrec(new Uint8Array(), 0, entry, type).split('\r\n');
     const srec = [framing[0], ...chunks, framing.at(-1)].join('\r\n');
     return {ok:true,srec,base:parsed.low,entry,end:parsed.high,bytes:parsed.bytes.size,format:`S${type}`,diagnostics:errorList,stdout:stdout.join('\n'),source};

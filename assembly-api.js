@@ -1,4 +1,4 @@
-import { assembleApi } from './assembler.js';
+import { assembleInWorker } from './assembly-run.js';
 
 export async function assemblyMiddleware(req, res) {
   if (req.url?.split('?')[0] !== '/api/assemble') return false;
@@ -30,7 +30,7 @@ export async function assemblyMiddleware(req, res) {
       reply(400, { ok: false, error: 'Expected an assembly request object.' });
       return true;
     }
-    reply(200, await assembleApi(body));
+    reply(200, await assembleInWorker(body));
   } catch (error) {
     if (!res.headersSent && !res.destroyed) reply(500, { ok: false, error: error.message || String(error) });
   }

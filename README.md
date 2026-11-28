@@ -11,7 +11,7 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. The development server includes `/api/assemble`; no second server is needed.
+Open the local URL printed by Vite. The server listens on this machine only; use `npm run dev -- --host` to expose it to your network. The development server includes `/api/assemble`; no second server is needed.
 
 For a production build:
 
@@ -34,7 +34,7 @@ F5 runs or pauses, F10 steps over, and F11 traces into an instruction. Set break
 
 The simulator uses `@specy/s68k`, an educational source interpreter. Its instruction addresses and listing can differ from native machine-code addresses. Exported S-records always use native addresses. The simulator does not execute imported S-records or self-modifying machine code. The 68020 assembly option enables native exports, including bit-field instructions; those instructions are not supported by the teaching simulator. A successful native build can therefore have simulator warnings and no runnable program.
 
-Browser TRAP #15 handlers cover text output, queued keyboard input and key-state polling, mouse coordinates relative to the graphics canvas, time and delay, drawing, pixel reads, flood fill, drawing modes and double buffering, screen resizing, text cursor positioning, project-backed file operations, and WAV playback. The output area expands for simulated full-screen mode; Escape restores the workbench. Tasks not implemented by the bundled core or browser report an error rather than silently succeeding. Text rendering and browser audio do not reproduce every Windows behavior.
+Browser TRAP #15 handlers cover text output, queued keyboard input and key-state polling, mouse coordinates relative to the graphics canvas, time and delay, drawing, pixel reads, flood fill, drawing modes and double buffering, screen resizing, text cursor positioning, project-backed file operations (programs can read editor source files but cannot change or delete them), and WAV playback. The output area expands for simulated full-screen mode; Escape restores the workbench. Tasks not implemented by the bundled core or browser report an error rather than silently succeeding. Text rendering and browser audio do not reproduce every Windows behavior.
 
 The hardware board uses these fixed memory addresses:
 
