@@ -1,0 +1,52 @@
+diff --git a/src/interpreter.rs b/src/interpreter.rs
+index 63743a1..f1d0eaa 100644
+--- a/src/interpreter.rs
++++ b/src/interpreter.rs
+@@ -45,7 +45,7 @@ use crate::{
+     instructions::{
+         Bytes, Condition, FileDialogMode, FileExistence, IndexRegister, InputSettings, Instruction,
+         Interrupt, InterruptResult, KeyStateRequest, KeyStateResult, Operand, RegisterOperand,
+-        ShiftDirection, Sign, Size, EXTENSION_WORD_OFFSET,
++        Sign, Size, EXTENSION_WORD_OFFSET,
+     },
+     math::*,
+ };
+@@ -2118,16 +2118,9 @@ impl Interpreter {
+                 }
+                 self.store_operand_value(dest, value, *size, Used::Twice)?;
+ 
+-                let carry = match direction {
+-                    ShiftDirection::Left => msb,
+-                    ShiftDirection::Right => {
+-                        if amount_value < size.to_bits() as u32 {
+-                            msb
+-                        } else {
+-                            false
+-                        }
+-                    }
+-                };
++                // ASR keeps shifting the sign bit even at/above the operand
++                // width: carry and extend are the last bit shifted out.
++                let carry = msb;
+                 self.set_logic_flags(value, *size);
+                 self.set_flag(Flags::Overflow, has_overflowed);
+                 if amount_value != 0 {
+@@ -2295,13 +2288,15 @@ impl Interpreter {
+                 let dest_value = get_value_sized(dest_value, Size::Long);
+                 let (remainder, quotient, has_overflowed) = match sign {
+                     Sign::Signed => {
+-                        let dest_value = dest_value as i32;
+-                        let source_value = sign_extend_to_long(source_value, Size::Word);
++                        // Widen before division: i32::MIN / -1 is a valid
++                        // 68000 overflow result, not a Rust/Wasm panic.
++                        let dest_value = dest_value as i32 as i64;
++                        let source_value = sign_extend_to_long(source_value, Size::Word) as i64;
+                         let quotient = dest_value / source_value;
+                         (
+                             (dest_value % source_value) as u32,
+                             quotient as u32,
+-                            quotient > i16::MAX as i32 || quotient < i16::MIN as i32,
++                            quotient > i16::MAX as i64 || quotient < i16::MIN as i64,
+                         )
+                     }
+                     Sign::Unsigned => {

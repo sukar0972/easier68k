@@ -1,0 +1,27 @@
+{
+  "name": "web68k",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "node server.js",
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "test:browser": "npm run build && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.64.1",
+    "vite": "^6.0.0",
+    "vite-plugin-wasm": "^3.6.0"
+  },
+  "dependencies": {
+    "@specy/s68k": "file:vendor/s68k",
+    "bootstrap": "5.3.8",
+    "romdev-toolchain-vasm": "^0.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
