@@ -56,3 +56,22 @@ test('tabs work from the keyboard and the source view follows the PC', async ({ 
   await expect(page.locator('[data-simview="memory"]')).toBeFocused();
   await expect(page.locator('#memory-address-input')).toBeVisible();
 });
+
+test('changed registers are highlighted and stay visible on a phone', async ({ page }) => {
+  await assemble(page, ' ORG $1000\nSTART MOVEQ #3,D0\n MOVEQ #4,D1\n SIMHALT\n END START');
+  await page.keyboard.press('F10');
+  await expect(page.locator('.register-cell.changed span')).toHaveText(['D0']);
+  await page.keyboard.press('F10');
+  await expect(page.locator('.register-cell.changed span')).toHaveText(['D1']);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await expect(page.locator('.cpu-flag').last()).toBeInViewport();
+});
+
+test('an empty stack shows no addresses past memory and bits are numbered from the right', async ({ page }) => {
+  await assemble(page, ' ORG $1000\nSTART SIMHALT\n END START');
+  await page.locator('[data-simview="stack"]').click();
+  await expect(page.locator('.stack-empty')).toBeVisible();
+  await expect(page.locator('.memory-row')).toHaveCount(0);
+  await page.locator('[data-simview="hardware"]').click();
+  await expect(page.locator('[data-button="0"]')).toHaveText('PB7');
+});
