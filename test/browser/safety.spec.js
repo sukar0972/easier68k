@@ -75,3 +75,17 @@ test('an empty stack shows no addresses past memory and bits are numbered from t
   await page.locator('[data-simview="hardware"]').click();
   await expect(page.locator('[data-button="0"]')).toHaveText('PB7');
 });
+
+test('copy program and paste at cursor use the clipboard and can be undone', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await editor(page).fill('AB');
+  await page.getByRole('button', { name: 'Copy program' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('AB');
+  await editor(page).press('Control+Home');
+  await editor(page).press('ArrowRight');
+  await page.getByRole('button', { name: 'Paste at cursor' }).click();
+  await expect(editor(page)).toHaveValue('AABB');
+  await editor(page).press('Control+z');
+  await expect(editor(page)).toHaveValue('AB');
+});
