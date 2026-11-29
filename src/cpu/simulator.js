@@ -1,16 +1,15 @@
-// The Web68K simulator: runs assembled 68000 machine code on the M68k core and
+// The Web68K simulator: runs assembled machine code on the Sim68K CPU port and
 // gives the workbench stepping, undo, a call stack and EASy68K's TRAP #15
 // tasks. The interrupt objects and answers keep the shapes the workbench's
-// host handlers use. The task semantics follow EASy68K's Sim68K (CODE9.CPP,
-// SIMOPS2.CPP, simIOu.cpp) as documented by the s68k interpreter (MIT).
+// host handlers use. Task behaviour follows Sim68K's CODE9.CPP.
 
-import { M68k, CpuException, hex } from './m68k.js';
+import { Sim68K, SUCCESS, TRAP_TRAP } from './sim68k.js';
 
 export const InterpreterStatus = Object.freeze({ Running: 0, Interrupt: 1, Terminated: 2, TerminatedWithException: 3, Paused: 4 });
 const St = InterpreterStatus;
-const STACK_START = 0x01000000;
 const DISPLAY_LIMIT = 255, LINE_LIMIT = 79, NAME_LIMIT = 255, STRING_LIMIT = 16384, FILE_HANDLES = 8;
 const F_SUCCESS = 0, F_EOF = 1, F_ERROR = 2, F_READONLY = 3;
+const hex = (v, w = 6) => (v >>> 0).toString(16).toUpperCase().padStart(w, '0');
 
 // Windows-1252
 const HIGH = ['€', '\u0081', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u008D', 'Ž', '\u008F',
@@ -23,7 +22,7 @@ function typedByte(ch) {
   const i = HIGH.indexOf(ch);
   return i >= 0 ? 0x80 + i : 0x3F;
 }
-const typedLine = line => [...String(line ?? '')].filter((_, i, all) => !all.slice(0, i + 1).some(c => c === '\r' || c === '\n')).slice(0, LINE_LIMIT).map(typedByte);
+const typedLine = line => { const out = []; for (const ch of String(line ?? '')) { if (ch === '\r' || ch === '\n' || out.length >= LINE_LIMIT) break; out.push(typedByte(ch)); } return out; };
 const typedKey = key => (key === '\n' ? 13 : typedByte(String(key ?? '\r')[0] ?? '\r'));
 function atoi(bytes) {
   let i = 0;
@@ -39,8 +38,6 @@ function inField(value, width) {
   const w = (width << 24) >> 24, n = decimal(value), cols = Math.abs(w);
   return w < 0 ? n.padEnd(cols) : n.padStart(cols);
 }
-
-class TrapError extends Error {}
 
 /** The newest `size` steps, kept in a ring so recording a step costs no copying. */
 class History {
@@ -83,16 +80,20 @@ export class Program {
   dispose() {}
 }
 
+const SCALARS = ['PC', 'SR', 'OLD_PC', 'cycles', 'exec_result', 'errflg', 'source', 'dest', 'result', 'EV1', 'EV2', 'stopInstruction', 'irq', 'trace_bit', 'simhalted', 'halt'];
+
 export class Interpreter {
   constructor(program, options = {}) {
     this.program = program;
     this.keepHistory = options.keep_history !== false;
     this.historySize = Math.max(1, Number(options.history_size) || 2000);
-    this.cpu = new M68k();
-    for (const [address, byte] of program.assembly.image) this.cpu.mem[address & 0xFFFFFF] = byte;
-    this.cpu.pc = program.getEntryPoint() >>> 0;
-    this.cpu.a[7] = STACK_START;
-    this.stackTop = STACK_START;
+    const cpu = this.cpu = new Sim68K();
+    for (const [address, byte] of program.assembly.image) cpu.memory[address & 0xFFFFFF] = byte;
+    cpu.PC = cpu.OLD_PC = program.getEntryPoint() | 0;
+    cpu.bitfield = !!program.assembly.bitFields;
+    cpu.exceptions = !!options.exceptions;
+    for (const map of program.assembly.memoryMaps ?? []) cpu.maps[map.kind] = { start: map.start, end: map.end };
+    this.stackTop = this.getSp();
     this.history = new History(this.historySize);
     this.nextId = 1;
     this.callStack = [];
@@ -101,63 +102,55 @@ export class Interpreter {
     this.termination = null;
     this.status = St.Running;
     this.poke = null;
-    this.cpu.hooks.trap15 = () => this.trap15();
-    this.cpu.hooks.simhalt = () => { this.status = St.Paused; };
-    this.cpu.hooks.call = target => {
+    cpu.hooks.trap15 = () => this.trap15();
+    cpu.hooks.call = target => {
       const symbol = Object.values(program.getSymbols()).find(s => s.value === target && s.kind === 'label');
       this.callStack = [...this.callStack, {
-        address: target, source_address: this.cpu.rl(this.cpu.a[7] >>> 0), registers: this.registers(),
-        label_name: symbol?.name ?? `$${hex(target)}`, label_location: symbol?.location ?? null, sp: this.cpu.a[7] >>> 0,
+        address: target, source_address: cpu.req(cpu.A[cpu.a_reg(7)], -1, 0) >>> 0, registers: this.registers(),
+        label_name: symbol?.name ?? `$${hex(target)}`, label_location: symbol?.location ?? null, sp: this.getSp(),
       }];
     };
-    this.cpu.hooks.ret = () => { if (this.callStack.length) this.callStack = this.callStack.slice(0, -1); };
-    if (!program.getInstructionCount() || this.reachedBottom()) this.terminate({ type: 'EndOfProgram' });
+    cpu.hooks.ret = () => { if (this.callStack.length) this.callStack = this.callStack.slice(0, -1); };
+    if (!program.getInstructionCount()) this.terminate({ type: 'EndOfProgram' });
   }
   dispose() { this.cpu = null; }
 
-  registers() { return [...Array.from(this.cpu.d, v => v >>> 0), ...Array.from(this.cpu.a, v => v >>> 0)]; }
-  reachedBottom() { const pc = this.cpu.pc >>> 0; return pc >= this.program.endAddress && !this.program.instructionAt(pc); }
+  /** D0-D7, A0-A6 and the active stack pointer as A7, as Sim68K shows them. */
+  registers() { const c = this.cpu; return [...Array.from(c.D, v => v >>> 0), ...Array.from(c.A.subarray(0, 7), v => v >>> 0), c.A[c.a_reg(7)] >>> 0]; }
   terminate(termination) {
     this.termination = termination;
     this.status = termination.type === 'Exception' ? St.TerminatedWithException : St.Terminated;
   }
 
   snapshot(kind) {
-    return {
-      id: this.nextId++, kind, pc: this.cpu.pc >>> 0, sr: this.cpu.sr, d: Int32Array.from(this.cpu.d), a: Int32Array.from(this.cpu.a),
-      otherSp: this.cpu.otherSp, writes: [], status: this.status, termination: this.termination, stackTop: this.stackTop,
-      callStack: this.callStack, inputSettings: { ...this.inputSettings }, interrupt: this.interrupt, stopped: this.cpu.stopped,
-    };
+    const c = this.cpu, s = { id: this.nextId++, kind, D: Int32Array.from(c.D), A: Int32Array.from(c.A), vars: { ...c.vars }, writes: [],
+      status: this.status, termination: this.termination, stackTop: this.stackTop, callStack: this.callStack,
+      inputSettings: { ...this.inputSettings }, interrupt: this.interrupt, messages: c.messages.length };
+    for (const k of SCALARS) s[k] = c[k];
+    s.pc = c.PC >>> 0;
+    return s;
   }
-  record(step) {
-    if (!this.keepHistory) return;
-    this.history.push(step);
-  }
+  record(step) { if (this.keepHistory) this.history.push(step); }
 
   step() {
-    if (!this.cpu) return St.Terminated;
-    if (this.status === St.Terminated || this.status === St.TerminatedWithException || this.status === St.Interrupt) return this.status;
-    if (this.status === St.Paused) {
-      if (this.reachedBottom()) { this.terminate({ type: 'EndOfProgram' }); return this.status; }
-      this.status = St.Running;
-    }
-    const step = this.snapshot('instruction');
-    step.status = St.Running;
-    const spBefore = this.cpu.a[7] >>> 0;
-    this.cpu.journal = step.writes;
-    try {
-      this.cpu.step();
-      if (this.cpu.stopped) this.terminate({ type: 'Exception', value: 'STOP instruction: execution halted' });
-    } catch (error) {
-      if (error instanceof CpuException || error instanceof TrapError) this.terminate({ type: 'Exception', value: error.message });
-      else { this.cpu.journal = null; throw error; }
-    } finally {
-      if (this.cpu) this.cpu.journal = null;
-    }
-    const sp = this.cpu.a[7] >>> 0;
+    const c = this.cpu;
+    if (!c) return St.Terminated;
+    // After SIMHALT Sim68K leaves PC on the next instruction; pausing and
+    // running again continues from there, so a step resumes a halted program.
+    if (this.status !== St.Running && this.status !== St.Paused) return this.status;
+    const step = this.snapshot('instruction');   // keeps Paused, so undo returns to the halt
+    this.status = St.Running;
+    const spBefore = this.getSp(), messages = c.messages.length;
+    c.journal = step.writes;
+    try { c.step(); } finally { c.journal = null; }
+    const sp = this.getSp();
     if (Math.abs(sp - spBefore) > 4096 || sp > this.stackTop) this.stackTop = sp;
+    if (this.status === St.Running && c.halt) {
+      if (c.simhalted) this.status = St.Paused;
+      else if (c.messages.length > messages) this.terminate({ type: 'Exception', value: c.messages.slice(messages).join('\n') });
+      else this.terminate({ type: 'TerminateTask' });
+    }
     this.record(step);
-    if (this.status === St.Running && this.reachedBottom()) this.terminate({ type: 'EndOfProgram' });
     return this.status;
   }
   stepGetStatus() { return this.step(); }
@@ -167,10 +160,11 @@ export class Interpreter {
   undo() {
     const step = this.history.pop();
     if (!step) throw new Error('Nothing to undo');
-    const mem = this.cpu.mem, w = step.writes;
+    const c = this.cpu, mem = c.memory, w = step.writes;
     for (let i = w.length - 2; i >= 0; i -= 2) mem[w[i]] = w[i + 1];
-    this.cpu.d.set(step.d); this.cpu.a.set(step.a); this.cpu.sr = step.sr; this.cpu.otherSp = step.otherSp; this.cpu.pc = step.pc;
-    this.cpu.stopped = step.stopped;
+    c.D.set(step.D); c.A.set(step.A); c.vars = { ...step.vars };
+    for (const k of SCALARS) c[k] = step[k];
+    c.messages.length = step.messages;
     this.status = step.status; this.termination = step.termination; this.stackTop = step.stackTop;
     this.callStack = step.callStack; this.inputSettings = step.inputSettings; this.interrupt = step.interrupt;
     return { id: step.id, kind: step.kind, pc: step.pc };
@@ -183,34 +177,42 @@ export class Interpreter {
     this.poke = null;
     if (!poke) return false;
     this.cpu.journal = null;
-    const changed = poke.writes.length || this.cpu.d.some((v, i) => v !== poke.d[i]) || this.cpu.a.some((v, i) => v !== poke.a[i]);
+    const c = this.cpu;
+    const changed = poke.writes.length || c.D.some((v, i) => v !== poke.D[i]) || c.A.some((v, i) => v !== poke.A[i]);
     if (changed) this.record(poke);
     return !!changed;
   }
   writeMemoryBytes(address, data) {
+    const c = this.cpu;
     for (let i = 0; i < data.length; i++) {
       const a = (address + i) & 0xFFFFFF;
-      if (this.cpu.journal) this.cpu.journal.push(a, this.cpu.mem[a]);
-      this.cpu.mem[a] = data[i];
+      if (c.journal) c.journal.push(a, c.memory[a]);
+      c.memory[a] = data[i];
     }
   }
   readMemoryBytes(address, length) {
     const out = new Uint8Array(length);
-    for (let i = 0; i < length; i++) out[i] = this.cpu.mem[(address + i) & 0xFFFFFF];
+    for (let i = 0; i < length; i++) out[i] = this.cpu.memory[(address + i) & 0xFFFFFF];
     return out;
   }
-  setRegisterValue(register, value, size = 4) {
-    const type = register.type === 1 || register.type === 'Address' ? 'a' : 'd';
-    const r = register.value & 7, m = size === 1 ? 0xFF : size === 2 ? 0xFFFF : 0xFFFFFFFF;
-    const cur = this.cpu[type][r] >>> 0;
-    this.cpu[type][r] = size === 4 ? value >>> 0 : (cur & ~m) | (value & m);
+  regRef(register) {
+    const c = this.cpu, r = register.value & 7;
+    if (register.type === 1 || register.type === 'Address') return { arr: c.A, i: r === 7 ? c.a_reg(7) : r };
+    return { arr: c.D, i: r };
   }
-  getRegisterValue(register) { return (register.type === 1 || register.type === 'Address' ? this.cpu.a : this.cpu.d)[register.value & 7] >>> 0; }
+  setRegisterValue(register, value, size = 4) {
+    const { arr, i } = this.regRef(register), m = size === 1 ? 0xFF : size === 2 ? 0xFFFF : 0xFFFFFFFF;
+    arr[i] = size === 4 ? value | 0 : ((arr[i] & ~m) | (value & m)) | 0;
+  }
+  getRegisterValue(register) { const { arr, i } = this.regRef(register); return arr[i] >>> 0; }
 
-  getCpuSnapshot() { const values = this.registers(), sr = this.cpu.sr; return { getRegistersValues: () => values, getSr: () => sr }; }
-  getPc() { return this.cpu.pc >>> 0; }
-  getSr() { return this.cpu.sr; }
-  getSp() { return this.cpu.a[7] >>> 0; }
+  getCpuSnapshot() { const values = this.registers(), sr = this.cpu.SR & 0xFFFF; return { getRegistersValues: () => values, getSr: () => sr }; }
+  getPc() { return this.cpu.PC >>> 0; }
+  getSr() { return this.cpu.SR & 0xFFFF; }
+  getSp() { const c = this.cpu; return c.A[c.a_reg(7)] >>> 0; }
+  getUsp() { return this.cpu.A[7] >>> 0; }
+  getSsp() { return this.cpu.A[8] >>> 0; }
+  getCycles() { return this.cpu.cycles; }
   getStackTop() { return this.stackTop; }
   getStatus() { return this.status; }
   hasTerminated() { return this.status === St.Terminated || this.status === St.TerminatedWithException; }
@@ -219,21 +221,21 @@ export class Interpreter {
   getInputSettings() { return { ...this.inputSettings }; }
   getCurrentInterrupt() { return this.status === St.Interrupt ? this.interrupt : null; }
   getInstructionAt(address) { return this.program.instructionAt(address); }
-  getNextInstruction() { return this.program.instructionAt(this.cpu.pc); }
-  getCurrentLocation() { return this.program.instructionAt(this.cpu.pc)?.location ?? null; }
+  getNextInstruction() { return this.program.instructionAt(this.cpu.PC); }
+  getCurrentLocation() { return this.program.instructionAt(this.cpu.PC)?.location ?? null; }
 
   // ---- TRAP #15 -----------------------------------------------------------------------
   readString(address, limit) {
     const bytes = [];
-    for (let i = 0; i < limit; i++) { const b = this.cpu.mem[(address + i) & 0xFFFFFF]; if (!b) break; bytes.push(b); }
+    for (let i = 0; i < limit; i++) { const b = this.cpu.memory[(address + i) & 0xFFFFFF]; if (!b) break; bytes.push(b); }
     return decode(bytes);
   }
   readNullTerminated(address, task) {
     const bytes = [];
     for (;;) {
-      const b = this.cpu.mem[(address + bytes.length) & 0xFFFFFF];
+      const b = this.cpu.memory[(address + bytes.length) & 0xFFFFFF];
       if (!b) break;
-      if (bytes.length === STRING_LIMIT) throw new TrapError(`Invalid TRAP #15 task ${task}: the string at (A1) has no NUL in its first ${STRING_LIMIT} bytes`);
+      if (bytes.length === STRING_LIMIT) break;
       bytes.push(b);
     }
     return decode(bytes);
@@ -243,10 +245,10 @@ export class Interpreter {
   fileResult(r) { this.setD(0, r, 2); }
 
   trap15() {
-    const c = this.cpu, D = i => c.d[i] >>> 0, A = i => c.a[i] >>> 0;
+    const c = this.cpu, D = i => c.D[i] >>> 0, A = i => c.A[i] >>> 0;
     const task = D(0) & 0xFF;
     const w = i => (D(i) << 16) >> 16, b = i => D(i) & 0xFF;
-    const bad = reason => { throw new TrapError(`Invalid TRAP #15 task ${task}: ${reason}`); };
+    
     let it;
     switch (task) {
       case 0: case 1: {
@@ -260,19 +262,19 @@ export class Interpreter {
       case 6: it = { type: 'DisplayChar', value: character(b(1)) }; break;
       case 7: it = { type: 'CheckKeyboardInput' }; break;
       case 8: it = { type: 'GetTime' }; break;
-      case 9: this.terminate({ type: 'TerminateTask' }); return;
+      case 9: c.halt = true; this.terminate({ type: 'TerminateTask' }); return SUCCESS;
       case 12: case 16: {
         const v = b(1), s = { ...this.inputSettings };
         if (task === 12) s.echo = v !== 0;
         else if (v === 0) s.prompt = false; else if (v === 1) s.prompt = true;
         else if (v === 2) s.line_feed = false; else if (v === 3) s.line_feed = true;
-        else bad(`D1.B is ${v}, and task 16 takes 0 or 1 to turn the input prompt off or on, and 2 or 3 to turn the line feed after Enter off or on`);
-        this.inputSettings = s; return;
+        this.inputSettings = s; return SUCCESS;
       }
       case 13: case 14: it = { type: task === 13 ? 'DisplayStringWithCRLF' : 'DisplayStringWithoutCRLF', value: this.readNullTerminated(A(1), task) }; break;
       case 15: {
         const base = b(2);
-        if (base < 2 || base > 36) bad(`D2.B is ${base}, and a base is 2 to 36`);
+        const signed = (base << 24) >> 24;
+        if (signed < 2 || signed > 36) return SUCCESS;
         it = { type: 'DisplayNumberInBase', value: D(1).toString(base).toUpperCase() }; break;
       }
       case 17: it = { type: 'DisplayStringAndNumber', value: this.readNullTerminated(A(1), task) + decimal(D(1)) }; break;
@@ -282,11 +284,23 @@ export class Interpreter {
         it = { type: 'GetKeyState', value: r === 0 ? { type: 'LastKeys' } : { type: 'Keys', value: [r >>> 24, (r >>> 16) & 255, (r >>> 8) & 255, r & 255] } }; break;
       }
       case 20: it = { type: 'DisplaySignedNumberInField', value: inField(D(1), b(2)) }; break;
+      case 10: case 21: case 22: case 25: case 60: case 62: return SUCCESS;   // printer, font, text window and IRQs: not simulated
+      case 30: c.cycles = 0; return SUCCESS;
+      case 31: this.setD(1, c.cycles > 0xFFFFFFFF ? 0 : c.cycles); return SUCCESS;
+      case 32:
+        switch (b(1)) {
+          case 1: this.setD(1, 0xE00000); break;
+          case 2: this.setD(1, 0xE00010); break;
+          case 3: this.setD(1, 0xE00012); break;
+          case 4: this.setD(1, 0x00051001); break;
+          case 5: c.exceptions = true; break;
+          case 7: this.setD(1, 0xE00014); break;
+        }
+        return SUCCESS;
       case 23: it = { type: 'Delay', value: D(1) }; break;
       case 24: it = { type: 'SetSimulatorShortcuts', value: D(1) }; break;
       case 61: {
         const m = b(1);
-        if (m > 2) bad(`D1.B is ${m}, and task 61 reads the mouse with 0 (its state now), 1 (at the last button up) or 2 (at the last button down)`);
         it = { type: 'ReadMouse', value: m }; break;
       }
       case 11: {
@@ -311,7 +325,6 @@ export class Interpreter {
       case 91: it = { type: 'DrawUnfilledEllipse', value: [w(1), w(2), w(3), w(4)] }; break;
       case 92: {
         const m = b(1);
-        if (![2, 4, 16, 17].includes(m)) bad(`D1.B is ${m}, and the drawing modes are 2 (move without drawing), 4 (draw), 16 (double buffering off) and 17 (double buffering on); the bitwise modes are not supported`);
         it = { type: 'SetDrawingMode', value: m }; break;
       }
       case 93: it = { type: 'SetPenWidth', value: b(1) }; break;
@@ -327,14 +340,15 @@ export class Interpreter {
       case 76: it = { type: 'ControlSound', value: { index: b(1), control: D(2) } }; break;
       case 77: it = { type: 'ControlSoundDirectX', value: { index: b(1), control: D(2) } }; break;
       default:
-        if (task >= 50 && task <= 59) { it = this.fileTask(task); if (!it) return; break; }
-        throw new TrapError(`TRAP #15 task ${task} is not supported`);
+        if (task >= 50 && task <= 59) { it = this.fileTask(task); if (!it) return SUCCESS; break; }
+        return TRAP_TRAP;   // EASy68K: an unknown task is a TRAP exception
     }
     this.interrupt = it;
     this.status = St.Interrupt;
+    return SUCCESS;
   }
   fileTask(task) {
-    const c = this.cpu, n = c.d[1] >>> 0, handle = n < FILE_HANDLES ? n : null, address = c.a[1] >>> 0;
+    const c = this.cpu, n = c.D[1] >>> 0, handle = n < FILE_HANDLES ? n : null, address = c.A[1] >>> 0;
     const fits = (addr, count) => (addr & 0xFFFFFF) + count <= 0x1000000;
     let it = null;
     switch (task) {
@@ -342,19 +356,19 @@ export class Interpreter {
       case 51: it = { type: 'OpenFile', value: this.readPath(address) }; break;
       case 52: it = { type: 'NewFile', value: this.readPath(address) }; break;
       case 53: case 54: {
-        const count = c.d[2] >>> 0;
+        const count = c.D[2] >>> 0;
         if (handle !== null && count > 0 && fits(address, count)) {
           it = task === 53 ? { type: 'ReadFile', value: { handle, count } } : { type: 'WriteFile', value: { handle, bytes: this.readMemoryBytes(address, count) } };
         }
         break;
       }
-      case 55: { const offset = c.d[2] | 0; if (handle !== null && offset >= 0) it = { type: 'PositionFile', value: { handle, offset } }; break; }
+      case 55: { const offset = c.D[2] | 0; if (handle !== null && offset >= 0) it = { type: 'PositionFile', value: { handle, offset } }; break; }
       case 56: if (handle !== null) it = { type: 'CloseFile', value: handle }; break;
       case 57: it = { type: 'DeleteFile', value: this.readPath(address) }; break;
       case 58: {
-        const m = c.d[1] >>> 0;
-        if (m > 1) throw new TrapError(`Invalid TRAP #15 task 58: D1.L is ${m}, and task 58 takes 0 for the dialog that opens a file or 1 for the one that saves one`);
-        it = { type: 'FileDialog', value: { mode: m ? 'Save' : 'Open', title: address ? this.readString(address, NAME_LIMIT) : '', filter: c.a[2] ? this.readString(c.a[2] >>> 0, NAME_LIMIT) : '', path: this.readPath(c.a[3] >>> 0) } };
+        const m = c.D[1] >>> 0;
+        if (m > 1) break;
+        it = { type: 'FileDialog', value: { mode: m ? 'Save' : 'Open', title: address ? this.readString(address, NAME_LIMIT) : '', filter: c.A[2] ? this.readString(c.A[2] >>> 0, NAME_LIMIT) : '', path: this.readPath(c.A[3] >>> 0) } };
         break;
       }
       case 59: it = { type: 'FileExists', value: this.readPath(address) }; break;
@@ -372,8 +386,7 @@ export class Interpreter {
     try { if (answer.type !== 'Terminate') this.applyAnswer(pending, answer); }
     finally { this.cpu.journal = null; }
     this.interrupt = null;
-    if (answer.type === 'Terminate') this.terminate({ type: 'TerminatedByHost' });
-    else if (this.reachedBottom()) this.terminate({ type: 'EndOfProgram' });
+    if (answer.type === 'Terminate') { this.cpu.halt = true; this.terminate({ type: 'TerminatedByHost' }); }
     else this.status = St.Running;
   }
   applyAnswer(pending, answer) {
@@ -381,7 +394,7 @@ export class Interpreter {
     switch (answer.type) {
       case 'ReadKeyboardString': {
         const bytes = typedLine(v);
-        this.writeMemoryBytes(c.a[1] >>> 0, Uint8Array.from([...bytes, 0]));
+        this.writeMemoryBytes(c.A[1] >>> 0, Uint8Array.from([...bytes, 0]));
         this.setD(1, bytes.length); break;
       }
       case 'ReadNumber': case 'DisplayStringAndReadNumber': this.setD(1, atoi(typedLine(v))); break;
@@ -411,7 +424,7 @@ export class Interpreter {
         else if (!v.length) this.fileResult(F_EOF);
         else {
           if (v.length > pending.value.count) throw new Error(`the program asked for at most ${pending.value.count} bytes, and the answer carries ${v.length}`);
-          this.writeMemoryBytes(c.a[1] >>> 0, v); this.setD(2, v.length); this.fileResult(F_SUCCESS);
+          this.writeMemoryBytes(c.A[1] >>> 0, v); this.setD(2, v.length); this.fileResult(F_SUCCESS);
         }
         break;
       case 'FileDialog':
@@ -419,7 +432,7 @@ export class Interpreter {
         else {
           const bytes = new Uint8Array(NAME_LIMIT + 1);
           [...v].slice(0, NAME_LIMIT).forEach((ch, i) => { bytes[i] = typedByte(ch); });
-          this.writeMemoryBytes(c.a[3] >>> 0, bytes); this.setD(1, 1); this.fileResult(F_SUCCESS);
+          this.writeMemoryBytes(c.A[3] >>> 0, bytes); this.setD(1, 1); this.fileResult(F_SUCCESS);
         }
         break;
       case 'FileExists': this.fileResult(v === 'Writable' ? F_SUCCESS : v === 'ReadOnly' ? F_READONLY : F_ERROR); break;

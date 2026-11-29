@@ -17,7 +17,7 @@ test('END entry uses native instruction sizes, expressions, and explicit zero', 
     const parsed = parseSRecord(result.srec);
     assert.deepEqual(parsed.errors, []);
     assert.equal(parsed.entryPoint, expected);
-    assert.equal(parsed.bytes.size, 8, 'MOVEQ, MOVEQ and the 4-byte SIMHALT');
+    assert.equal(parsed.bytes.size, 6, 'MOVEQ, MOVEQ and SIMHALT, whose second $FFFF EASy68K leaves to the $FF filled memory');
   }
 });
 
@@ -46,12 +46,12 @@ test('sparse ORG segments stay sparse', async () => {
   const result = await assemble(' ORG $1000\nSTART MOVEQ #1,D0\n SIMHALT\n ORG $E00010\n DC.B $42\n END START');
   assert.equal(result.ok, true);
   const parsed = parseSRecord(result.srec);
-  assert.equal(parsed.bytes.size, 7);
+  assert.equal(parsed.bytes.size, 5);
   assert.equal(parsed.bytes.get(0xe00010), 0x42);
   assert.ok(result.srec.length < 300);
 });
 
-test('68020 export preference controls bit-field assembly; the 68000 simulator stops on them', async () => {
+test('68020 export preference controls bit-field assembly, and Sim68K runs them', async () => {
   const source = ' ORG $1000\nSTART BFSET D0{0:8}\n SIMHALT\n END START';
   assert.equal((await assemble(source)).ok, false);
   assert.equal((await assembleApi({ source, bitFields: true })).ok, true);
@@ -59,10 +59,10 @@ test('68020 export preference controls bit-field assembly; the 68000 simulator s
   const plain = machine.assemble({ 'main.X68': source }, 'main.X68');
   assert.equal(!!plain.program, false);
   assert.ok(plain.diagnostics.some(d => d.code === 'invalid_opcode'));
-  const result = machine.assemble({ 'main.X68': source }, 'main.X68', { bitFields: true });
-  assert.equal(!!result.program, true);
-  assert.equal(machine.step(), Status.TerminatedWithException);
-  assert.match(machine.termination().value, /Illegal instruction/);
+  assert.ok(machine.assemble({ 'main.X68': source }, 'main.X68', { bitFields: true }).program);
+  assert.equal(machine.step(), Status.Running);
+  assert.equal(machine.registers()[0] >>> 0, 0xff000000);
+  assert.equal(machine.step(), Status.Paused);
   machine.dispose();
 });
 

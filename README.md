@@ -30,11 +30,13 @@ Source and binary assets can be exported together as a project JSON file. Autosa
 
 ## Simulator
 
-F5 runs or pauses, F10 steps over, and F11 traces into an instruction. Set breakpoints from either source gutter. The simulator also provides run to cursor, reload, instruction rewind, editable registers and memory, stack inspection, symbols, and a recent execution trace. History size applies after reassembly. Exception reporting controls how much detail is printed when a program stops.
+F5 runs or pauses, F10 steps over, and F11 traces into an instruction. Set breakpoints from either source gutter. The simulator also provides run to cursor, reload, instruction rewind, editable registers and memory, stack inspection, symbols, and a recent execution trace. History size applies after reassembly. The toolbar shows instructions executed and Sim68K's cycle count; the register panel shows both stack pointers (US and SS).
 
-The simulator (`src/cpu/`) runs the assembled machine code from a 16 MB memory, so addresses in the simulator, the listing and the S-record agree, and programs can modify their own code. `SIMHALT` is EASy68K's `$FFFF $FFFF` word pair. Exceptions (illegal instruction, division by zero, address error, CHK, TRAPV, privilege, line A/F, `TRAP #0`-`#14`) go through the vector table when the program has set the vector, and otherwise stop the program with a message. The 68020 assembly option assembles bit-field instructions for export; the simulator is a 68000 and stops on them.
+The simulator CPU (`src/cpu/sim68k.js`) is a JavaScript port of EASy68K's own Sim68K 5.16 CPU code (RUN.CPP, UTILS.CPP, CODE1-9.CPP). It keeps Sim68K's behaviour where it differs from a real 68000: memory starts filled with `$FF`, SR starts at `$2000` with the user stack at `$00FF0000` and the supervisor stack at `$01000000`, condition codes follow Sim68K's `cc_update` (for example `ABCD`/`SBCD`/`NBCD` invert N and V, and `ASL`'s V flag for large counts), cycle counts are Sim68K's, and errors halt with Sim68K's messages, such as `Address Error: Instruction at 1004 accessing address 2001`. `SIMHALT` halts; running again continues after it, as pausing and running does in Sim68K. Simulator options → *Enable exceptions* is Sim68K's Exceptions option: off by default, and when on, exceptions go through the vector table. Bit-field instructions run when the program is assembled with the 68020 option or `OPT BIT`.
 
-Browser TRAP #15 handlers cover text output, queued keyboard input and key-state polling, mouse coordinates relative to the graphics canvas, time and delay, drawing, pixel reads, flood fill, drawing modes and double buffering, screen resizing, text cursor positioning, project-backed file operations (programs can read editor source files but cannot change or delete them), and WAV playback. The output area expands for simulated full-screen mode; Escape restores the workbench. Tasks the simulator or browser does not implement report an error rather than silently succeeding. Text rendering and browser audio do not reproduce every Windows behavior.
+`test/sim68k-oracle.test.js` builds Sim68K's original C++ CPU sources natively (`test/oracle/`, needs `g++`) and checks that the port leaves the same PC, SR, registers, both stack pointers, cycle count, memory writes and messages after every instruction of 1,500 random programs and every example.
+
+Browser TRAP #15 handlers cover text output, queued keyboard input and key-state polling, mouse coordinates relative to the graphics canvas, time and delay, drawing, pixel reads, flood fill, drawing modes and double buffering, screen resizing, text cursor positioning, project-backed file operations (programs can read editor source files but cannot change or delete them), and WAV playback. The output area expands for simulated full-screen mode; Escape restores the workbench. As in Sim68K, a task number it does not know is a TRAP exception, and a value a task does not take is ignored. The printer, font, text-window scrolling and IRQ tasks (10, 21, 22, 25, 60, 62) do nothing here. Text rendering and browser audio do not reproduce every Windows behavior.
 
 The hardware board uses these fixed memory addresses:
 
@@ -59,11 +61,11 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-`npm test` covers assembly output, diagnostics, server errors, the development API, hardware memory, history, keyboard state, and binary conversions. It also runs every example program and 300 random instruction mixes on both the new simulator and the previous `@specy/s68k` source interpreter (a development dependency only) and checks that registers, flags, memory and output agree after every instruction. Browser tests cover execution, breakpoints, input, asynchronous cancellation, stale builds, hardware controls, graphics, and binary navigation/export. To use an existing Chromium installation, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its executable path.
+`npm test` covers assembly output, diagnostics, server errors, the development API, hardware memory, history, keyboard state, and binary conversions. It also compares the simulator with EASy68K's own Sim68K code, as described above. Browser tests cover execution, breakpoints, input, asynchronous cancellation, stale builds, hardware controls, graphics, and binary navigation/export. To use an existing Chromium installation, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its executable path.
 
 See [QA.md](QA.md) for the complete workbench audit, repairs, and verification limits.
 
-The [deep execution audit](DEEP_AUDIT.md) documents independent CPU reference tests, confirmed interpreter/debugger defects and repairs. That audit was of the previous s68k-based simulator, which is now kept only as a test reference; [rebuild instructions](vendor/s68k/PATCHES.md) include source provenance and the patch.
+The [deep execution audit](DEEP_AUDIT.md) is a record of the earlier s68k-based simulator, which has been replaced.
 
 ## Original project
 

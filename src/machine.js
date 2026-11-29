@@ -33,7 +33,7 @@ export class Machine {
     if (assembly.ok) {
       this.program = new Program(assembly);
       this.entry = this.program.getEntryPoint();
-      this.cpu = new Interpreter(this.program, { keep_history: true, history_size: this.options.historySize });
+      this.cpu = new Interpreter(this.program, this.interpreterOptions());
       this.initializeHardware();
     }
     return { diagnostics: assembly.diagnostics, program: this.program ?? undefined, assembly };
@@ -47,9 +47,12 @@ export class Machine {
   restart() {
     if (!this.program) return;
     this.stop();
-    this.cpu = new Interpreter(this.program, { keep_history: true, history_size: this.options.historySize });
+    this.cpu = new Interpreter(this.program, this.interpreterOptions());
     this.initializeHardware();
   }
+
+  interpreterOptions() { return { keep_history: true, history_size: this.options.historySize, exceptions: !!this.options.exceptions }; }
+  cycles() { return this.cpu?.getCycles() ?? 0; }
 
   dispose() {
     this.stop();
@@ -92,7 +95,7 @@ export class Machine {
   }
 
   flags() {
-    const sr = this.cpu?.getSr() ?? 0x2700;
+    const sr = this.cpu?.getSr() ?? 0x2000;
     return { T: !!(sr & 0x8000), S: !!(sr & 0x2000), I: (sr >> 8) & 7,
       X: !!(sr & 0x10), N: !!(sr & 8), Z: !!(sr & 4), V: !!(sr & 2), C: !!(sr & 1) };
   }

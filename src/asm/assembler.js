@@ -1389,11 +1389,10 @@ export class Assembler {
     this.listLoc();
     if (label) this.define(label, this.loc, this.pass2, true, e);
     const begin = this.loc;
-    // Both words go at their own address (the C original wrote both at loc).
-    if (this.pass2) this.output(0xFFFF, WORD_SIZE);
-    this.loc += 2;
-    if (this.pass2) this.output(0xFFFF, WORD_SIZE);
-    this.loc += 2;
+    // As in EASy68K, both words are output at loc: the S-record holds $FFFF at
+    // loc only, and the next word is the $FF Sim68K fills memory with.
+    if (this.pass2) { this.output(0xFFFF, WORD_SIZE); this.output(0xFFFF, WORD_SIZE); }
+    this.loc += LONG_SIZE;
     this.recordInstruction(begin);
   }
   d_page(size, label, op, e) {
@@ -1935,6 +1934,7 @@ export function assembleProgram({ files = {}, binaries = {}, entry, bitFields = 
     instructions: asm.instructions,
     symbols,
     memoryMaps: asm.memoryMaps ?? [],
+    bitFields: !!asm.BITflag,
     entryFile: fileName,
     errorCount: asm.errorCount ?? errors.length,
     warningCount: asm.warningCount ?? 0,

@@ -67,6 +67,14 @@ function shift(op,input,count,bits,initial) {
     if(!['ROL','ROR'].includes(op))x=!!c;
   }
   if(!count&&op.startsWith('ROX'))c=Number(x);
+  // EASy68K's Sim68K computes ASL's V as cc_update CASE_4 does: from the top
+  // count+1 bits of the operand (the shift taken modulo 32 as on x86), or set
+  // when the count is the operand width or more and bit 0 is set. A real
+  // 68000 differs for large counts.
+  if(op==='ASL'&&count){
+    const m=mask(bits),src=input&m,keep=BigInt(Number(m)>>>((count+1)&31)),top=m&~keep;
+    v=(count>bits-1&&(src&1n))?true:!((top&src)===0n||(top&~src&m)===0n);
+  }
   return {r,flags:nz(r,bits)|(x?16:0)|(c?1:0)|(v?2:0)};
 }
 for(const [suffix,bits] of widths)for(const op of ['LSL','LSR','ASL','ASR','ROL','ROR','ROXL','ROXR'])test(`independent ${op}.${suffix} counts 0 through beyond operand width`,t=>{

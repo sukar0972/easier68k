@@ -273,14 +273,16 @@ test('auto trace delay, settings cancellation, exception reporting and 68020 exp
   await action(page,'run'); await expect(page.locator('#sim-status')).toHaveText('Paused');
   await menu(page,'Options','Simulator options…'); await page.locator('#pref-history').selectOption('500'); await page.locator('#sim-settings button').filter({hasText:'Cancel'}).click();
   await menu(page,'Options','Simulator options…'); await expect(page.locator('#pref-history')).toHaveValue('2000'); await page.locator('#sim-settings button').filter({hasText:'Cancel'}).click();
-  await menu(page,'Options','Exception reporting'); await expect(page.locator('.toast')).toContainText('disabled');
-  await page.locator('[data-tab="editor"]').click(); await page.locator('#source-editor').fill(' ORG $1000\nSTART MOVEQ #30,D0\n TRAP #15\n END START');
+  // Sim68K's Exceptions option: off by default, so an unknown task halts with Sim68K's message.
+  await menu(page,'Options','Enable exceptions'); await expect(page.locator('.toast')).toContainText('enabled');
+  await menu(page,'Options','Enable exceptions'); await expect(page.locator('.toast').last()).toContainText('disabled');
+  await page.locator('[data-tab="editor"]').click(); await page.locator('#source-editor').fill(' ORG $1000\nSTART MOVEQ #99,D0\n TRAP #15\n END START');
   await page.keyboard.press('F9'); await expect(page.locator('#status-text')).toContainText('Assembled'); await page.locator('[data-tab="simulator"]').click(); await action(page,'run');
-  await expect(page.locator('#sim-console')).toContainText('Program stopped.'); await expect(page.locator('#sim-console')).not.toContainText('UnsupportedTrapTask');
+  await expect(page.locator('#sim-console')).toContainText('TRAP exception occurred at location 1002. Execution halted');
   await page.locator('[data-tab="editor"]').click(); await page.locator('#source-editor').fill(' ORG $1000\nSTART BFSET D0{0:8}\n SIMHALT\n END START');
   await menu(page,'Options','68020 assembly'); await page.keyboard.press('F9'); await expect(page.locator('#status-text')).toContainText('Assembled');
-  // The simulator is a 68000, so a 68020 bit-field instruction stops the run.
-  await page.locator('[data-tab="simulator"]').click(); await action(page,'run'); await expect(page.locator('#sim-console')).toContainText('Program stopped.');
+  // Sim68K runs bit-field instructions when the program was assembled for them.
+  await page.locator('[data-tab="simulator"]').click(); await action(page,'run'); await expect(page.locator('#sim-status')).toHaveText('SIMHALT'); await expect(reg(page,'D0')).toHaveText('FF000000');
 });
 
 test('autosave can be disabled without overwriting the saved project', async ({ page }) => {
