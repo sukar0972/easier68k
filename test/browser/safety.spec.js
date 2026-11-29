@@ -89,3 +89,32 @@ test('copy program and paste at cursor use the clipboard and can be undone', asy
   await editor(page).press('Control+z');
   await expect(editor(page)).toHaveValue('AB');
 });
+
+test('right-click is native and app edits can be undone', async ({ page }) => {
+  await page.goto('/');
+  await editor(page).fill('one');
+  await page.evaluate(() => document.addEventListener('contextmenu', e => { window.blocked = e.defaultPrevented; }));
+  await editor(page).selectText();
+  await editor(page).click({ button: 'right' });
+  expect(await page.evaluate(() => window.blocked)).toBe(false);
+  expect(await editor(page).evaluate(e => [e.selectionStart, e.selectionEnd])).toEqual([0, 3]);
+  await page.keyboard.press('Escape');
+  await editor(page).press('Control+End');
+  await editor(page).press('Tab');
+  await expect(editor(page)).toHaveValue('one    ');
+  await editor(page).press('Control+z');
+  await expect(editor(page)).toHaveValue('one');
+  await page.locator('.source-actions [data-command="Comment selection"]').click();
+  await expect(editor(page)).toHaveValue('* one');
+  await editor(page).press('Control+z');
+  await expect(editor(page)).toHaveValue('one');
+});
+
+test('line numbers scroll with a long program', async ({ page }) => {
+  await page.goto('/');
+  await editor(page).fill(Array.from({ length: 200 }, () => ' NOP').join('\n'));
+  await editor(page).press('Control+End');
+  await expect(page.locator('#source-gutter span').last()).toBeInViewport();
+  const offset = () => page.evaluate(() => document.querySelector('#source-editor').scrollTop - document.querySelector('#source-gutter').scrollTop);
+  await expect.poll(offset).toBe(0);
+});
