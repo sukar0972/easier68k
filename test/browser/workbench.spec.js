@@ -191,7 +191,7 @@ test('all simulator views preserve the register panel', async ({ page }) => {
 });
 
 test('warning and history settings apply and persist', async ({ page }) => {
-  await load(page, ' ORG $1000\nSTART MOVEQ #255,D0\n SIMHALT\n END START');
+  await load(page, ' ORG $1001\nSTART MOVEQ #1,D0\n SIMHALT\n END START');
   await page.locator('[data-tab="editor"]').click();
   await expect(page.locator('.diagnostic.warning')).not.toHaveCount(0);
   await page.getByRole('link', { name: 'Options', exact: true }).click();

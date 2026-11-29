@@ -100,7 +100,8 @@ test('all conditional branches and DBcc paths across every CCR combination',t=>{
       const original=(0xa5a50000|counter)>>>0;seed(m,original,0,ccr);m.step();
       const pass=condition(ccr,name),decrement=db&&!pass,low=decrement?(counter-1)&0xffff:counter;
       const taken=db?decrement&&low!==0xffff:pass;
-      assert.equal(m.cpu.getPc(),taken?0x1010:0x1008,`${op} CCR=${ccr} counter=${counter}`);
+      // MOVE.W D7,CCR is 2 bytes and the branch 4, so TARGET is at $100A.
+      assert.equal(m.cpu.getPc(),taken?0x100a:0x1006,`${op} CCR=${ccr} counter=${counter}`);
       assert.equal(m.registers()[0]>>>0,(0xa5a50000|low)>>>0);assert.equal(m.cpu.getSr()&31,ccr);
       m.step();m.step();count++;
     }}finally{m.dispose();}

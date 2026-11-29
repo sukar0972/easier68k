@@ -179,7 +179,7 @@ function visibleDiagnostics(){return prefs.showWarnings===false?diagnostics.filt
 function drawBuild(){const counter=document.querySelector('.dock-tabs button span');if(counter)counter.textContent=diagnostics.filter(d=>d.severity==='error').length;const dock=document.querySelector('.build-dock');if(dock)dock.classList.toggle('open',buildOpen&&tab==='editor');const problems=document.querySelector('.problems');if(problems){problems.innerHTML=diagnosticsHtml(visibleDiagnostics());enhanceBootstrap(problems);}}
 let artifactType='listing';
 function drawDockArtifact(){const el=document.querySelector('#build-artifact');if(!el)return;el.classList.toggle('hidden',artifactType==='problems');el.textContent=artifactText(artifactType);el.parentElement.classList.toggle('problems-only',artifactType==='problems');document.querySelectorAll('.dock-tabs button').forEach(button=>button.classList.toggle('selected',button.dataset.command?.slice(7).toLowerCase().replaceAll('-','')===artifactType));}
-function artifactText(kind){if(kind==='symbols')return Object.values(machine.symbols()).sort((a,b)=>a.name.localeCompare(b.name)).map(s=>`${hex(s.value,8)}  ${s.kind.padEnd(14)} ${s.name}`).join('\n')||'No symbols';if(kind==='srecord')return binaryAssembly?.srec||'Assemble the project to generate a standard Motorola S-record.';return machine.listing().map(x=>`${hex(x.address,6)}  ${String(x.size).padStart(2)}  ${x.source}`).join('\n')||'Assemble source to create a listing.';}
+function artifactText(kind){if(kind==='symbols')return Object.values(machine.symbols()).sort((a,b)=>a.name.localeCompare(b.name)).map(s=>`${hex(s.value,8)}  ${s.kind.padEnd(14)} ${s.name}`).join('\n')||'No symbols';if(kind==='srecord')return binaryAssembly?.srec||'Assemble the project to generate a standard Motorola S-record.';return binaryAssembly?.listing||'Assemble source to create a listing.';}
 function bind(){
   app.onclick=onClick;app.onchange=onChange;app.oninput=onInput;app.onkeydown=null;document.onkeydown=onKeyDown;app.onsubmit=e=>{if(e.target.id==='terminal-form'){e.preventDefault();sendTerminalInput();}else if(e.target.id==='find-form'){e.preventDefault();applyFindForm();}else if(e.target.id==='editor-settings'){e.preventDefault();applyEditorSettings();}else if(e.target.id==='sim-settings'){e.preventDefault();applySimSettings();}};
   document.onclick=e=>{if(!e.target.closest('.menu'))closeMenus();};
@@ -279,6 +279,19 @@ function invalidateAssembly() {
   clearTimeout(runTimer);taskGeneration++;stopSounds();openHandles.clear();hostHistory.clear();machine.dispose();
   cleanupTemporaryBreakpoint();
 }
+/** Assemble in a worker so a huge or looping program cannot freeze the page. */
+function assembleInBrowser(request, timeout = 15000) {
+  return new Promise(resolve => {
+    let worker;
+    try { worker = new Worker(new URL('./asm/worker.js', import.meta.url), { type: 'module' }); }
+    catch (error) { resolve({ ok: false, error: `Could not start the assembler: ${error.message || error}`, diagnostics: [] }); return; }
+    const done = result => { clearTimeout(timer); worker.terminate(); resolve(result); };
+    const timer = setTimeout(() => done({ ok: false, error: 'Assembly took too long and was stopped.', diagnostics: [] }), timeout);
+    worker.onmessage = event => done(event.data);
+    worker.onerror = event => { event.preventDefault?.(); done({ ok: false, error: `Assembler failed: ${event.message || 'unknown error'}`, diagnostics: [] }); };
+    worker.postMessage(request);
+  });
+}
 async function assemble() {
   if (!project.files[activeFile]) { showToast('Create or open a source file first.'); return false; }
   invalidateAssembly();
@@ -288,36 +301,30 @@ async function assemble() {
   building = true; diagnostics = []; traceEntries = []; executed = 0; runBudget = 0; buildOpen = true;
   setStatus('Assembling source…'); drawBuild(); drawDockArtifact(); drawSimulator();
   try {
-    const response = await fetch('/api/assemble', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ entry: entryFile, files, binaries, bitFields: settings.bitFields }),
-    });
-    const result = await response.json();
+    const sourceBinaries = {};
+    for (const [name, b64] of Object.entries(binaries)) sourceBinaries[name] = fromB64(b64);
+    const result = await assembleInBrowser({ entry: entryFile, files, binaries: sourceBinaries, bitFields: settings.bitFields });
     if (version !== buildVersion) return false;
     diagnostics = result.diagnostics || [];
-    if (!response.ok || !result.ok) {
-      if (result.error || !diagnostics.length) diagnostics.push({ severity: 'error', code: 'assembler', message: result.error || 'Assembly failed.', location: { file: entryFile, line: 0, column: 0 }, related: [] });
+    if (!result.ok) {
+      if (result.error || !diagnostics.some(d => d.severity === 'error')) diagnostics.push({ severity: 'error', code: 'assembler', message: result.error || 'Assembly failed.', location: { file: entryFile, line: 0, column: 0 }, related: [] });
       setStatus('Assembly failed'); return false;
     }
     binaryAssembly = result;
-    const virtualFiles = { ...files };
-    for (const [name, b64] of Object.entries(binaries)) virtualFiles[name] = fromB64(b64);
-    const virtual = machine.assemble(virtualFiles, entryFile, settings);
-    simulationDiagnostics = virtual.diagnostics;
-    assembled = !!virtual.program;
-    diagnostics.push(...simulationDiagnostics.map(d => ({ ...d, severity: d.severity === 'error' ? 'warning' : d.severity, message: `Simulator: ${d.message}` })));
-    simView = 'source'; consoleText = `Assembled ${result.bytes} machine-code bytes. Native entry ${fmtAddr(result.entry)}.\n`;
+    const loaded = machine.load(result, settings);
+    simulationDiagnostics = [];
+    assembled = !!loaded.program;
+    simView = 'source'; consoleText = `Assembled ${result.bytes} bytes of machine code. Entry ${fmtAddr(result.entry)}.\n`;
     if (assembled) {
       memAddress = machine.entry & ~15;
-      consoleText += `Simulator entry ${fmtAddr(machine.entry)} (source instruction addresses).\n`;
       resetRuntime();
     }
     setStatus(`Assembled ${result.bytes} bytes${assembled ? '' : ' · simulation unavailable'}`);
     return assembled;
   } catch (err) {
     if (version !== buildVersion) return false;
-    diagnostics = [{ severity: 'error', code: 'assembler_service', message: `Assembler service failed: ${err.message || err}`, location: { file: entryFile, line: 0, column: 0 }, related: [] }];
-    setStatus('Assembler service unavailable'); return false;
+    diagnostics = [{ severity: 'error', code: 'assembler_service', message: `Assembler failed: ${err.message || err}`, location: { file: entryFile, line: 0, column: 0 }, related: [] }];
+    setStatus('Assembler failed'); return false;
   } finally {
     if (version === buildVersion) {
       building = false; persist(); drawBuild(); drawDockArtifact(); drawSimulator();
@@ -356,7 +363,7 @@ async function cpuStep() {
     }
     if (status === Status.TerminatedWithException) {
       const reason = machine.termination();
-      appendConsole(prefs.exceptions ? `\nProgram stopped with exception: ${JSON.stringify(reason?.value || reason)}\n` : '\nProgram stopped.\n');
+      appendConsole(prefs.exceptions ? `\nProgram stopped with exception: ${typeof reason?.value === 'string' ? reason.value : JSON.stringify(reason?.value || reason)}\n` : '\nProgram stopped.\n');
       running = false;
     } else if (status === Status.Terminated) { appendConsole('\nProgram terminated.\n'); running = false; }
     else if (status === Status.Paused) { appendConsole('\nSIMHALT: program paused.\n'); running = false; }
@@ -648,7 +655,7 @@ function replaceInEditor(editor,start,end,text){
 }
 function commentSelection(add){const ed=$('#source-editor');if(!ed)return;ed.focus();const start=ed.selectionStart,end=ed.selectionEnd,src=ed.value,left=src.lastIndexOf('\n',start-1)+1,right=src.indexOf('\n',end);const stop=right<0?src.length:right,selected=src.slice(left,stop).split('\n');const updated=selected.map(line=>add?(line.startsWith('*')?line:`* ${line}`):(line.startsWith('*')?line.replace(/^\* ?/, ''):line)).join('\n');replaceInEditor(ed,left,stop,updated);ed.setSelectionRange(left,left+updated.length);}
 function showDialog(title,body){$('#dialog-title').textContent=title;$('#dialog-body').innerHTML=body;enhanceBootstrap($('#dialog-body'));$('#dialog').showModal();}
-function showAssemblerOptions(){showDialog('Assembler options',`<div class="settings-form"><p>The web assembler uses the original EASy68K style source syntax and emits standard Motorola S-record files.</p><label class="check-label"><input type="checkbox" checked disabled> Generate source listing</label><label class="check-label"><input type="checkbox" checked disabled> Generate S-record output</label><label class="check-label"><input type="checkbox" ${prefs.showWarnings===false?'':'checked'} id="show-warnings"> Show warnings and suggestions</label><p class="setting-note">Include files and binary assets added to Project Data are available to INCLUDE and INCBIN directives. Macro and conditional assembly behavior follows the bundled assembler.</p><div class="dialog-actions"><button data-action="close-dialog">Close</button></div></div>`);}
+function showAssemblerOptions(){showDialog('Assembler options',`<div class="settings-form"><p>The assembler is a JavaScript port of the EASy68K 5.16 assembler, so it takes the same syntax, macros and structured statements and writes the same listing and S-record files.</p><label class="check-label"><input type="checkbox" checked disabled> Generate source listing</label><label class="check-label"><input type="checkbox" checked disabled> Generate S-record output</label><label class="check-label"><input type="checkbox" ${prefs.showWarnings===false?'':'checked'} id="show-warnings"> Show warnings and suggestions</label><p class="setting-note">Include files and binary assets added to Project Data are available to INCLUDE and INCBIN directives. Use OPT directives (for example OPT MEX or OPT SEX) to expand macros or structured code in the listing.</p><div class="dialog-actions"><button data-action="close-dialog">Close</button></div></div>`);}
 function showEditorOptions(){showDialog('Editor options',`<form id="editor-settings" class="settings-form"><label>Font size <input type="number" min="10" max="24" id="pref-font" value="${prefs.fontSize}"></label><label>Tab width <select id="pref-tabs"><option ${prefs.tabSize===2?'selected':''}>2</option><option ${prefs.tabSize===4?'selected':''}>4</option><option ${prefs.tabSize===8?'selected':''}>8</option></select></label><label>Color theme <select id="pref-theme"><option value="dark" ${prefs.editorTheme==='dark'?'selected':''}>Dark</option><option value="light" ${prefs.editorTheme==='light'?'selected':''}>Light</option></select></label><label class="check-label"><input type="checkbox" id="pref-autosave" ${prefs.autosave?'checked':''}> Save project changes in this browser automatically</label><div class="dialog-actions"><button type="button" data-action="close-dialog">Cancel</button><button class="assemble-btn">Apply</button></div></form>`);}
 function showSimulatorOptions(){showDialog('Simulator options',`<form id="sim-settings" class="settings-form"><label>Auto trace delay <span><input type="range" min="20" max="800" step="20" id="pref-trace-delay" value="${prefs.traceDelay||140}"> <output>${prefs.traceDelay||140} ms</output></span></label><label>Instruction history <select id="pref-history">${[500,2000,10000].map(n=>`<option value="${n}" ${prefs.historySize===n?'selected':''}>${n.toLocaleString()} steps</option>`).join('')}</select></label><label class="check-label"><input type="checkbox" id="pref-exceptions" ${prefs.exceptions?'checked':''}> Enable exception reporting</label><label class="check-label"><input type="checkbox" id="pref-bitfields" ${prefs.bitFields?'checked':''}> Assemble 68020 instructions for export (simulator supports 68000)</label><div class="dialog-actions"><button type="button" data-action="close-dialog">Cancel</button><button class="assemble-btn">Apply</button></div></form>`);$('#pref-trace-delay')?.addEventListener('input',e=>e.target.nextElementSibling.textContent=`${e.target.value} ms`);}
 function applyFindForm(){
@@ -667,7 +674,7 @@ function applyFindForm(){
 }
 function applyEditorSettings(){prefs.fontSize=Math.max(10,Math.min(24,Number($('#pref-font').value)||13));prefs.tabSize=Number($('#pref-tabs').value)||4;prefs.editorTheme=$('#pref-theme').value;prefs.autosave=$('#pref-autosave').checked;persist();$('#dialog').close();render();}
 function applySimSettings(){const oldBitFields=prefs.bitFields;const oldHistory=prefs.historySize;prefs.historySize=Number($('#pref-history').value)||2000;prefs.traceDelay=Number($('#pref-trace-delay').value)||140;prefs.exceptions=$('#pref-exceptions').checked;prefs.bitFields=$('#pref-bitfields').checked;persist();$('#dialog').close();if(oldBitFields!==prefs.bitFields||oldHistory!==prefs.historySize){invalidateAssembly();setStatus('Simulator settings changed. Reassemble to apply.');}drawSimulator();}
-function showHelp(topic='quick'){let body;if(topic==='instructions')body=`<p>The assembler supports a broad Motorola 68000 instruction set: MOVE/MOVEA/MOVEM/MOVEP, arithmetic and compare operations, shifts and rotates, bit operations, BCD operations, all condition branches, DBcc/Scc, exceptions, and stack/control instructions. Enable 68020 assembly to export bit-field operations; the teaching simulator supports 68000 instructions.</p><p>Directives include ORG, EQU, SET, DC, DCB, DS, END, REG, FAIL, SIMHALT, SECTION, OFFSET, INCLUDE, INCBIN, OPT, LIST, NOLIST, and PAGE. Macro and conditional assembly directives are supported by the assembler.</p><p>Assembled programs can be saved as Motorola S-records, opened by Sim68K, and exported through EASyBIN.</p>`;else if(topic==='about')body=`<p>Web68K brings the editor, assembler, simulator, and EASyBIN file utility into one browser workspace.</p><p>Original EASy68K authors: Tim Larson, Paul McKee, Charles Kelly, and Eric Nelson. This browser edition uses the open source s68k teaching assembler/interpreter for interactive execution and a Motorola-syntax assembler for standard S-record output.</p><p>Project files and settings are saved in this browser. Export a project JSON file to move it to another browser.</p>`;else body=`<h3>Editor</h3><p>Open and save .X68 files, keep multiple source and binary project files, use find/replace, comment selection, breakpoints, and print source. Ctrl+S saves, Ctrl+O opens, Ctrl+F finds, Ctrl+H replaces, and F9 assembles.</p><h3>Assembler</h3><p>Assemble the full source file and its includes. Review line-specific diagnostics and the listing. Save a standard Motorola S-record from the build output.</p><h3>Simulator</h3><p>Run, run to cursor, step over, trace into, pause, reload, and rewind. Click dots in the source gutter to set breakpoints. Open the Memory, Stack, Hardware, Output, Trace, and Symbol views from the simulator tabs.</p><h3>Memory</h3><p>Enter a 24-bit address, page by row or page, edit visible bytes, fill a range, copy a dump, or save a memory range as binary. Memory edits participate in the simulator's rewind history.</p><h3>EASyBIN</h3><p>Load S-records or binary files, edit bytes, adjust start/entry/end/length, select S1/S2/S3 output, split a binary into 1, 2, or 4 byte lanes, then export records or binary files.</p><h3>TRAP #15</h3><p>Text, keyboard input, graphics, basic file I/O, time, mouse state, and WAV playback are handled by the browser simulator.</p>`;showDialog(topic==='about'?'About Web68K':topic==='instructions'?'68000 instruction set':'Web68K Workbench',`${body}<div class="dialog-actions"><button data-action="close-dialog">Close</button></div>`);}
+function showHelp(topic='quick'){let body;if(topic==='instructions')body=`<p>The assembler supports a broad Motorola 68000 instruction set: MOVE/MOVEA/MOVEM/MOVEP, arithmetic and compare operations, shifts and rotates, bit operations, BCD operations, all condition branches, DBcc/Scc, exceptions, and stack/control instructions. Enable 68020 assembly to export bit-field operations; the teaching simulator supports 68000 instructions.</p><p>Directives include ORG, EQU, SET, DC, DCB, DS, END, REG, FAIL, SIMHALT, SECTION, OFFSET, INCLUDE, INCBIN, OPT, LIST, NOLIST, and PAGE. Macro and conditional assembly directives are supported by the assembler.</p><p>Assembled programs can be saved as Motorola S-records, opened by Sim68K, and exported through EASyBIN.</p>`;else if(topic==='about')body=`<p>Web68K brings the editor, assembler, simulator, and EASyBIN file utility into one browser workspace.</p><p>Original EASy68K authors: Tim Larson, Paul McKee, Charles Kelly, and Eric Nelson. This browser edition includes a JavaScript port of the EASy68K assembler and a 68000 simulator that runs the assembled machine code.</p><p>Project files and settings are saved in this browser. Export a project JSON file to move it to another browser.</p>`;else body=`<h3>Editor</h3><p>Open and save .X68 files, keep multiple source and binary project files, use find/replace, comment selection, breakpoints, and print source. Ctrl+S saves, Ctrl+O opens, Ctrl+F finds, Ctrl+H replaces, and F9 assembles.</p><h3>Assembler</h3><p>Assemble the full source file and its includes. Review line-specific diagnostics and the listing. Save a standard Motorola S-record from the build output.</p><h3>Simulator</h3><p>Run, run to cursor, step over, trace into, pause, reload, and rewind. Click dots in the source gutter to set breakpoints. Open the Memory, Stack, Hardware, Output, Trace, and Symbol views from the simulator tabs.</p><h3>Memory</h3><p>Enter a 24-bit address, page by row or page, edit visible bytes, fill a range, copy a dump, or save a memory range as binary. Memory edits participate in the simulator's rewind history.</p><h3>EASyBIN</h3><p>Load S-records or binary files, edit bytes, adjust start/entry/end/length, select S1/S2/S3 output, split a binary into 1, 2, or 4 byte lanes, then export records or binary files.</p><h3>TRAP #15</h3><p>Text, keyboard input, graphics, basic file I/O, time, mouse state, and WAV playback are handled by the browser simulator.</p>`;showDialog(topic==='about'?'About Web68K':topic==='instructions'?'68000 instruction set':'Web68K Workbench',`${body}<div class="dialog-actions"><button data-action="close-dialog">Close</button></div>`);}
 function newBinary(){if(!confirmDiscardBin())return;binOffset=0;bin={bytes:new Uint8Array(),base:0,entry:0,format:'S1',sourceName:'',text:'',split:1,dirty:false};tab='easybin';render();}
 async function loadBinFiles(e){if(!confirmDiscardBin()){e.target.value='';return;}for(const f of e.target.files){const ext=f.name.split('.').pop().toLowerCase();if(ext==='bin'){binOffset=0;bin.outputLength=undefined;bin.bytes=new Uint8Array(await f.arrayBuffer());bin.base=parseAddr($('#bin-base')?.value||'0');bin.entry=bin.base;bin.sourceName=f.name;bin.text='';bin.dirty=false;}else{const text=await f.text(),parsed=parseSRecord(text);if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}const bytes=denseBytes(parsed.bytes);binOffset=0;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.sourceName=f.name;bin.text=text;bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';bin.dirty=false;}}tab='easybin';render();e.target.value='';}
 function loadSrecText(){const input=$('#bin-srecord');if(!input.value.trim()){showToast('Paste S-record lines into the text area first.');input.focus();return;}if(!confirmDiscardBin())return;const parsed=parseSRecord(input.value);if(parsed.errors.length){showToast(`Line ${parsed.errors[0].line}: ${parsed.errors[0].message}`);return;}let bytes;try{bytes=denseBytes(parsed.bytes);}catch(error){showToast(error.message);return;}binOffset=0;bin.dirty=false;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.text=input.value;bin.sourceName='Pasted S-record';bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';render();}

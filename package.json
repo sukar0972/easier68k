@@ -13,13 +13,11 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
-    "vite": "^6.4.6",
-    "vite-plugin-wasm": "^3.6.0"
+    "@specy/s68k": "file:vendor/s68k",
+    "vite": "^6.4.6"
   },
   "dependencies": {
-    "@specy/s68k": "file:vendor/s68k",
-    "bootstrap": "5.3.8",
-    "romdev-toolchain-vasm": "^0.1.2"
+    "bootstrap": "5.3.8"
   },
   "engines": {
     "node": ">=24"

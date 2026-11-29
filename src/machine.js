@@ -1,4 +1,5 @@
-import { S68k, Interpreter, InterpreterStatus } from '@specy/s68k';
+import { assembleProgram } from './asm/assembler.js';
+import { Program, Interpreter, InterpreterStatus } from './cpu/simulator.js';
 
 export const Status = InterpreterStatus;
 
@@ -13,21 +14,29 @@ export class Machine {
     this.hardware = { switches: 0, buttons: 0, leds: 0, segments: Array(8).fill(0) };
   }
 
+  /** Assemble source files with the EASy68K assembler and load the result. */
   assemble(files, entry, options = {}) {
+    const sources = {}, binaries = {};
+    for (const [name, value] of Object.entries(files)) (typeof value === 'string' ? sources : binaries)[name] = value;
+    const assembly = assembleProgram({ files: sources, binaries, entry, bitFields: options.bitFields ?? this.options.bitFields });
+    return this.load(assembly, options);
+  }
+
+  /** Load an assembly result (from assembleProgram, possibly made in a worker). */
+  load(assembly, options = {}) {
     this.options = { ...this.options, ...options };
-    this.lastSource = entry;
-    const result = S68k.assemble({ files, entry });
-    this.assembly = result;
+    this.lastSource = assembly.entryFile;
+    this.assembly = assembly;
     this.stop();
     this.program?.dispose();
     this.program = null;
-    if (result.program) {
-      this.program = result.program;
+    if (assembly.ok) {
+      this.program = new Program(assembly);
       this.entry = this.program.getEntryPoint();
       this.cpu = new Interpreter(this.program, { keep_history: true, history_size: this.options.historySize });
       this.initializeHardware();
     }
-    return result;
+    return { diagnostics: assembly.diagnostics, program: this.program ?? undefined, assembly };
   }
 
   stop() {

@@ -239,11 +239,13 @@ test('EASyBIN paste, invalid checksum, fills, copy, new and file format detectio
 });
 
 
-test('memory edits on protected code fail cleanly and end-of-memory stays in range', async ({ page }) => {
+test('memory edits change program bytes, can be undone, and end-of-memory stays in range', async ({ page }) => {
+  // The program is real machine code in memory, so its bytes can be edited like any others.
   await load(page); await view(page,'memory');
   const original=await page.locator('.memory-byte').first().inputValue();
   await page.locator('.memory-byte').first().fill('41'); await page.keyboard.press('Tab');
-  await expect(page.locator('.memory-byte').first()).toHaveValue(original); await expect(page.locator('.toast')).toContainText('Cannot edit');
+  await expect(page.locator('.memory-byte').first()).toHaveValue('41');
+  await action(page,'undo'); await expect(page.locator('.memory-byte').first()).toHaveValue(original);
   await page.locator('#memory-address-input').fill('FFFFFF'); await page.keyboard.press('Enter');
   await expect(page.locator('.memory-byte')).toHaveCount(1); await expect(page.locator('.memory-byte')).toHaveAttribute('data-address','16777215');
 });
@@ -277,7 +279,8 @@ test('auto trace delay, settings cancellation, exception reporting and 68020 exp
   await expect(page.locator('#sim-console')).toContainText('Program stopped.'); await expect(page.locator('#sim-console')).not.toContainText('UnsupportedTrapTask');
   await page.locator('[data-tab="editor"]').click(); await page.locator('#source-editor').fill(' ORG $1000\nSTART BFSET D0{0:8}\n SIMHALT\n END START');
   await menu(page,'Options','68020 assembly'); await page.keyboard.press('F9'); await expect(page.locator('#status-text')).toContainText('Assembled');
-  await page.locator('[data-tab="simulator"]').click(); await expect(page.locator('.run-button')).toBeDisabled();
+  // The simulator is a 68000, so a 68020 bit-field instruction stops the run.
+  await page.locator('[data-tab="simulator"]').click(); await action(page,'run'); await expect(page.locator('#sim-console')).toContainText('Program stopped.');
 });
 
 test('autosave can be disabled without overwriting the saved project', async ({ page }) => {

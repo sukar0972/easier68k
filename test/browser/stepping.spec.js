@@ -31,7 +31,8 @@ for (const example of steppingPrograms) test(`line by line: ${example.name}`, as
   for (const [index,step] of example.steps.entries()) {
     const context=`${example.name}, step ${index+1}: ${example.instructions[step.i]}`;
     await expect(page.locator('.sim-code-row.pc-line'),context).toHaveAttribute('data-line',String(step.i+1));
-    await expect(page.locator('#sim-pc'),context).toHaveText(`$${(0x1000+step.i*4).toString(16).toUpperCase().padStart(6,'0')}`);
+    // The PC shown in the toolbar is the address of the highlighted source line.
+    await expect(page.locator('#sim-pc'),context).toHaveText(`$${(await page.locator('.sim-code-row.pc-line .addr').textContent()).trim()}`);
     // Alternate the actual toolbar control and F11 shortcut.
     if(index%2) await page.keyboard.press('F11'); else await page.locator('[data-action="step-into"]').click();
     if(step.input) await enterInput(page,step.input);

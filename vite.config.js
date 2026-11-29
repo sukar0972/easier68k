@@ -1,8 +1,7 @@
 import { defineConfig } from 'vite';
-import wasm from 'vite-plugin-wasm';
 import { assemblyMiddleware } from './assembly-api.js';
 export default defineConfig({
-  plugins: [wasm(), {
+  plugins: [{
     name: 'web68k-assembly-api',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
