@@ -499,7 +499,9 @@ export class Sim68K {
     if (this.SR & tbit) stop(`TRACE exception occurred at location ${at}. Execution halted`);
   }
   irqHandler() {
+    this.inc_cyc(44);
     this.exceptionHandler(2, 0, READ);
+    if (this.halt) return;
     this.SR &= 0xF8FF;
     for (let level = 7; level >= 1; level--) {
       if (this.irq & (1 << (level - 1))) {
@@ -1413,7 +1415,6 @@ export class Sim68K {
     const temp = this.popA(8, WORD_MASK, this.SR);
     this.SR = temp & WORD_MASK;
     this.PC = this.popA(8, LONG_MASK, this.PC);
-    this.hooks.ret?.();
     this.inc_cyc(20);
     return SUCCESS;
   }

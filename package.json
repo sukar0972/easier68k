@@ -16,6 +16,7 @@
     "vite": "^6.4.6"
   },
   "dependencies": {
+    "@clerk/clerk-js": "^6.48.1",
     "bootstrap": "5.3.8",
     "heroicons": "^2.2.0"
   },

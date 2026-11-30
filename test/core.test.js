@@ -168,3 +168,47 @@ test('multi-megabyte output does not overflow the stack', async () => {
   assert.equal(result.ok, true);
   assert.equal(result.bytes, 0x600002);
 });
+
+test('manual hardware IRQ waits for the priority mask and RTE restores the interrupted state', () => {
+  const machine = new Machine();
+  try {
+    const { assembly } = machine.assemble({ 'IRQ.X68': `
+ ORG $68
+ DC.L HANDLER
+ ORG $1000
+START MOVE.W #$2300,SR
+ NOP
+ MOVE.W #$2000,SR
+RESUME SIMHALT
+HANDLER MOVEQ #42,D0
+ RTE
+ END START
+` }, 'IRQ.X68', { exceptions: true });
+    assert.equal(assembly.ok, true);
+    const cpu = machine.cpu;
+    const initialSp = cpu.getSsp();
+    machine.step();
+    assert.equal(cpu.requestIrq(2), true);
+    machine.step();
+    assert.equal(cpu.getSr(), 0x2300);
+    assert.equal(cpu.getSsp(), initialSp);
+
+    machine.step();
+    assert.equal(cpu.getPc(), machine.symbols().HANDLER.value);
+    assert.equal(cpu.getSr(), 0x2200);
+    assert.equal(cpu.getSsp(), initialSp - 6);
+    machine.undo();
+    assert.equal(cpu.getSr(), 0x2300);
+    assert.equal(cpu.getSsp(), initialSp);
+    machine.step();
+    machine.step();
+    machine.step();
+    assert.equal(cpu.getPc(), machine.symbols().RESUME.value);
+    assert.equal(cpu.getSr(), 0x2000);
+    assert.equal(cpu.getSsp(), initialSp);
+    assert.equal(machine.registers()[0], 42);
+    assert.equal(machine.step(), Status.Paused);
+  } finally {
+    machine.dispose();
+  }
+});

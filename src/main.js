@@ -13,6 +13,7 @@ import folderIcon from 'heroicons/24/outline/folder.svg?raw';
 import upIcon from 'heroicons/24/outline/arrow-up.svg?raw';
 import downIcon from 'heroicons/24/outline/arrow-down.svg?raw';
 import './style.css';
+import { attachAccountControls, initializeAccountControls } from './account.js';
 import { Machine, Status, diagnosticsHtml, escapeHtml, hex } from './machine.js';
 import { parseSRecord, toSRecord, splitBinary, outputBytes, denseSRecordBytes as denseBytes } from './binutils.js';
 import { Keyboard } from './keyboard.js';
@@ -95,7 +96,7 @@ function renderApp(){
     <button class="sidebar-toggle" data-action="toggle-sidebar" aria-label="${prefs.sidebarVisible?'Hide':'Show'} project sidebar" aria-controls="project-sidebar" aria-expanded="${prefs.sidebarVisible}" title="${prefs.sidebarVisible?'Hide':'Show'} project sidebar">${icon(sidebarIcon)}</button>
     <div class="navbar-brand"><b>easier68k</b></div>
     <ul class="menu-row nav">${menu('File',['New source','Open files…','Open project…','Save','Save as…','Export project…','Print source','Close file'])}${menu('Edit',['Undo','Redo','Find…','Find next','Replace…','Comment selection','Uncomment selection','Select all'])}${menu('Project',['Assemble','Run program','New source','Add include file…','Add binary data…'])}${menu('View',['Memory','Stack','Breakpoints','Hardware','Output window','Trace log','Symbol table','Listing'])}${menu('Options',['Assembler options…','Editor options…','Simulator options…','Enable exceptions','68020 assembly'])}${menu('Help',['Quick reference','Instruction set','About easier68k'])}</ul>
-    <div class="bar-tools"><span class="autosave"><i></i> ${storeConflict?'Not saved':prefs.autosave?'Saved locally':'Autosave off'}</span><button class="help-btn" data-command="Quick reference">Help</button></div>
+    <div class="bar-tools"><span class="autosave"><i></i> ${storeConflict?'Not saved':prefs.autosave?'Saved locally':'Autosave off'}</span><button class="help-btn" data-command="Quick reference">Help</button><span id="account-slot"></span></div>
   </div></header>
   <div class="app-body row g-0 ${prefs.sidebarVisible?'':'sidebar-hidden'}"><aside id="project-sidebar" class="explorer col-3">
     <div class="explorer-head"><span>PROJECT</span><div><button title="New source" data-command="New source">＋</button><button title="Add files" data-command="Open files…">↥</button></div></div>
@@ -115,6 +116,7 @@ function renderApp(){
   <input hidden id="project-input" type="file" accept=".json,application/json">
   <input hidden id="data-input" type="file" multiple>
   `;
+  attachAccountControls($('#account-slot'));
   enhanceBootstrap(app);
   applyPrefs();bind();drawBuild();drawSimulator();drawDockArtifact();
   if(refocus)$(refocus)?.focus();
@@ -167,7 +169,12 @@ function breakpointsMarkup(){
   const rows=[...breakpoints].sort().map(key=>{const [file,n]=key.split(':'),line=Number(n),src=(project.files[file]||'').split('\n')[line]||'';return `<tr class="breakpoint-row"><td><input type="checkbox" checked data-remove-breakpoint="${escapeHtml(key)}"></td><td>${escapeHtml(file)}</td><td>${line+1}</td><td><code>${escapeHtml(src.trim()||'(blank line)')}</code></td><td><button class="btn btn-sm" data-remove-breakpoint="${escapeHtml(key)}">Remove</button></td></tr>`;}).join('');
   return `<div class="subview-head"><div><b>BREAKPOINTS</b><span>Stop before the selected source line executes.</span></div><button data-action="clear-breakpoints">Clear all</button></div>${rows?`<table class="table table-striped table-sm breakpoint-table"><thead><tr><th>ENABLED</th><th>FILE</th><th>LINE</th><th>SOURCE</th><th></th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="empty-state compact"><h2>No breakpoints</h2><p>Click a dot beside a source line to add one.</p></div>'}`;
 }
-function hardwareMarkup(){return `<div class="hardware-layout"><div class="subview-head"><div><b>SIM68K HARDWARE</b><span>Switches, push buttons, LEDs and seven-segment display.</span></div><button data-action="reset-hardware" ${machine.status()===Status.Interrupt?'disabled':''}>Reset board</button></div><div class="hardware-board"><div class="board-heading">easier68k · I/O BOARD <span>VIRTUAL PERIPHERALS</span></div><div class="board-grid"><div class="board-module switches"><h3>Toggle switches</h3><div class="bit-labels">${Array.from({length:8},(_,i)=>`<span>${7-i}</span>`).join('')}</div><div>${Array.from({length:8},(_,i)=>`<button class="toggle-switch ${hardware.switches?.[i]?'on':''}" data-switch="${i}" aria-label="Toggle switch ${7-i}">${hardware.switches?.[i]?'1':'0'}</button>`).join('')}</div><h3>Push buttons</h3><div>${Array.from({length:8},(_,i)=>`<button class="push-button ${hardware.buttons?.[i]?'on':''}" data-button="${i}">PB${7-i}</button>`).join('')}</div></div><div class="board-module led-module"><h3>LED outputs</h3><div>${Array.from({length:8},(_,i)=>`<i class="led ${hardware.leds?.[i]?'on':''}" title="LED ${7-i}"></i>`).join('')}</div><label>Output mask <input id="led-mask" value="${hex(hardware.ledMask||0,2)}"></label><button data-action="set-leds">Apply</button></div><div class="board-module seven-module"><h3>Seven-segment display</h3><div class="seven-seg">${(hardware.seven||Array(8).fill(0)).map(v=>`<b title="Segment mask ${hex(v,2)}">${hex(v,2)}</b>`).join('')}</div><label>Display mask (first 2 digits) <input id="seven-value" value="${hex(hardware.sevenValue||0,4)}"></label><button data-action="set-seven">Apply</button></div></div><p class="hardware-note">Switches, buttons and LEDs are numbered by bit: 7 on the left, 0 on the right. Memory map: seven-segment masks $E00000–$E0000E (every second byte), LEDs $E00010, switches $E00012, active-low buttons $E00014.</p></div></div>`;}
+function hardwareIrqHint(enabled){
+  return enabled?'Request an autovectored interrupt. The CPU priority mask applies.':'Enable exceptions and assemble a program to use IRQs.';
+}
+function hardwareMarkup(){
+  const irqEnabled=assembled&&machine.cpu?.irqEnabled();
+  return `<div class="hardware-layout"><div class="subview-head"><div><b>SIM68K HARDWARE</b><span>Switches, push buttons, LEDs and seven-segment display.</span></div><button data-action="reset-hardware" ${machine.status()===Status.Interrupt?'disabled':''}>Reset board</button></div><div class="hardware-board"><div class="board-heading">easier68k · I/O BOARD <span>VIRTUAL PERIPHERALS</span></div><div class="board-grid"><div class="board-module switches"><h3>Toggle switches</h3><div class="bit-labels">${Array.from({length:8},(_,i)=>`<span>${7-i}</span>`).join('')}</div><div>${Array.from({length:8},(_,i)=>`<button class="toggle-switch ${hardware.switches?.[i]?'on':''}" data-switch="${i}" aria-label="Toggle switch ${7-i}">${hardware.switches?.[i]?'1':'0'}</button>`).join('')}</div><h3>Push buttons</h3><div>${Array.from({length:8},(_,i)=>`<button class="push-button ${hardware.buttons?.[i]?'on':''}" data-button="${i}">PB${7-i}</button>`).join('')}</div></div><div class="board-module led-module"><h3>LED outputs</h3><div>${Array.from({length:8},(_,i)=>`<i class="led ${hardware.leds?.[i]?'on':''}" title="LED ${7-i}"></i>`).join('')}</div><label>Output mask <input id="led-mask" value="${hex(hardware.ledMask||0,2)}"></label><button data-action="set-leds">Apply</button></div><div class="board-module seven-module"><h3>Seven-segment display</h3><div class="seven-seg">${(hardware.seven||Array(8).fill(0)).map(v=>`<b title="Segment mask ${hex(v,2)}">${hex(v,2)}</b>`).join('')}</div><label>Display mask (first 2 digits) <input id="seven-value" value="${hex(hardware.sevenValue||0,4)}"></label><button data-action="set-seven">Apply</button></div><div class="board-module irq-module"><h3>Hardware interrupts</h3><div>${Array.from({length:7},(_,i)=>`<button data-irq="${i+1}" ${irqEnabled?'':'disabled'}>IRQ ${i+1}</button>`).join('')}</div><p class="hardware-note">${hardwareIrqHint(irqEnabled)}</p></div></div><p class="hardware-note">Switches, buttons and LEDs are numbered by bit: 7 on the left, 0 on the right. Memory map: seven-segment masks $E00000–$E0000E (every second byte), LEDs $E00010, switches $E00012, active-low buttons $E00014.</p></div></div>`;}
 let hardware={switches:Array(8).fill(0),buttons:Array(8).fill(0),leds:Array(8).fill(0),ledMask:0,seven:Array(8).fill(0),sevenValue:0};
 function outputMarkup(){return `<div class="subview-head"><div><b>OUTPUT WINDOW</b><span>Character output and graphics from TRAP #15 tasks.</span></div><div><button data-action="clear-console">Clear text</button><button data-action="clear-graphics">Clear graphics</button></div></div><div class="output-window-layout"><div class="output-screen"><pre>${escapeHtml(consoleText)}</pre></div><canvas id="graphics-canvas" width="${graphics.canvas.width}" height="${graphics.canvas.height}" aria-label="68000 graphics output"></canvas></div>`;}
 function traceMarkup(){
@@ -257,6 +264,7 @@ function onClick(e){
   const register=e.target.closest('[data-edit-register]');if(register){const [kind,index]=register.dataset.editRegister.split(':');const values=machine.registers(),slot=kind==='Data'?Number(index):8+Number(index),current=values[slot]??0;const next=prompt(`Set ${kind==='Data'?'D':'A'}${index} (hex, #decimal, or 0xhex)`,hex(current,8));if(next!==null){machine.writeRegister(kind,Number(index),parseAddr(next));drawSimulator();}}
   const binfile=e.target.closest('[data-bin]');if(binfile){const name=binfile.dataset.bin;tab='easybin';const data=project.binaries[name];if(data&&confirmDiscardBin()){bin.dirty=false;bin.bytes=fromB64(data);bin.base=0;bin.entry=0;bin.sourceName=name;bin.outputLength=undefined;binOffset=0;}render();}
   const addr=e.target.closest('[data-goto]');if(addr){memAddress=Number(addr.dataset.goto)&0xffffff;render();}
+  const irq=e.target.closest('[data-irq]');if(irq){machine.cpu?.requestIrq(Number(irq.dataset.irq));return;}
   const sw=e.target.closest('[data-switch]');if(sw){const n=Number(sw.dataset.switch);hardware.switches[n]^=1;syncHardwareInputs();render();}
   
   const remove=e.target.closest('[data-remove-breakpoint]');if(remove){breakpoints.delete(remove.dataset.removeBreakpoint);persist();render();}
@@ -392,7 +400,7 @@ function markBaseline(){baseline=machine.cpu?{registers:[...machine.registers()]
 function drawSimulator(){document.querySelectorAll('.sim-actions button').forEach(button=>{button.disabled=!assembled||building||!machine.cpu;});const runButton=document.querySelector('.run-button');if(runButton&&runButton.textContent.trim()!==(running?'Pause':'Run'))runButton.innerHTML=runButtonMarkup();const status=document.querySelector('#sim-status');if(status){status.textContent=simStatusText();status.classList.toggle('running',running);}const pc=machine.cpu?.getPc()??0;const p=document.querySelector('#sim-pc');if(p)p.textContent=machine.cpu?fmtAddr(pc):'—';const cp=document.querySelector('#cpu-pc');if(cp)cp.textContent=machine.cpu?fmtAddr(pc):'—';for(const [id,fn] of [['#cpu-us','getUsp'],['#cpu-ss','getSsp']]){const e=document.querySelector(id);if(e)e.textContent=machine.cpu?fmtAddr(machine.cpu[fn]()):'—';}const count=document.querySelector('#executed');if(count)count.textContent=executed.toLocaleString();const cyc=document.querySelector('#cycles');if(cyc)cyc.textContent=machine.cycles().toLocaleString();const regs=document.querySelector('#cpu-registers');if(regs){const values=machine.registers();regs.innerHTML=Array.from({length:16},(_,i)=>{const name=i<8?`D${i}`:`A${i-8}`;const kind=i<8?'Data':'Address';const index=i<8?i:i-8;const value=values[i]??0;return `<button class="register-cell${baseline&&baseline.registers[i]!==values[i]?' changed':''}" ${!assembled||machine.status()===Status.Interrupt?'disabled':''} data-edit-register="${kind}:${index}" title="Click to edit ${name}"><span>${name}</span><b>${hex(value,8)}</b><small>${value|0}</small></button>`}).join('');}
 const flags=document.querySelector('#cpu-flags');if(flags){const f=machine.flags();flags.innerHTML=flagNames.map(k=>`<span class="cpu-flag ${f[k]?'set':''}${baseline&&baseline.flags[k]!==f[k]?' changed':''}"><b>${k}</b><i>${typeof f[k]==='boolean'?(f[k]?1:0):f[k]}</i></span>`).join('');const sr=document.querySelector('#sr-value');if(sr)sr.textContent=hex(machine.cpu?.getSr()??0x2700,4);const sup=document.querySelector('#supervisor-state');if(sup)sup.textContent=f.S?'YES':'NO';}
 const registers=document.querySelector('#cpu-registers');if(registers)enhanceBootstrap(registers);
-const content=document.querySelector('#sim-content');if(content&&!(simView==='memory'&&!memoryLive&&running)){content.innerHTML=simViewMarkup();enhanceBootstrap(content);if(simView==='source'&&tab==='simulator')content.querySelector('.pc-line')?.scrollIntoView({block:'nearest'});}const con=document.querySelector('#sim-console');if(con){con.textContent=consoleText||'Program output and simulator messages appear here.';con.scrollTop=con.scrollHeight;}const consolePane=document.querySelector('.sim-console'),form=document.querySelector('#terminal-form');if(pendingRead&&!form)consolePane?.insertAdjacentHTML('beforeend','<form id="terminal-form"><input id="terminal-input" placeholder="Type a response and press Enter…" autocomplete="off"><button>Send input</button></form>');else if(!pendingRead&&form)form.remove();if(pendingRead)enhanceBootstrap(consolePane);const input=document.querySelector('#terminal-input');if(input&&pendingRead){input.placeholder=machine.cpu?.getInputSettings().prompt?'Type a response and press Enter…':'';input.focus();}
+const content=document.querySelector('#sim-content');if(simView==='hardware'&&machine.cpu&&content?.querySelector('.hardware-layout'))drawHardware();else if(content&&!(simView==='memory'&&!memoryLive&&running)){content.innerHTML=simViewMarkup();enhanceBootstrap(content);if(simView==='source'&&tab==='simulator')content.querySelector('.pc-line')?.scrollIntoView({block:'nearest'});}const con=document.querySelector('#sim-console');if(con){con.textContent=consoleText||'Program output and simulator messages appear here.';con.scrollTop=con.scrollHeight;}const consolePane=document.querySelector('.sim-console'),form=document.querySelector('#terminal-form');if(pendingRead&&!form)consolePane?.insertAdjacentHTML('beforeend','<form id="terminal-form"><input id="terminal-input" placeholder="Type a response and press Enter…" autocomplete="off"><button>Send input</button></form>');else if(!pendingRead&&form)form.remove();if(pendingRead)enhanceBootstrap(consolePane);const input=document.querySelector('#terminal-input');if(input&&pendingRead){input.placeholder=machine.cpu?.getInputSettings().prompt?'Type a response and press Enter…':'';input.focus();}
 const canvas=document.querySelector('#graphics-canvas');if(canvas&&outputCanvas){const ctx=canvas.getContext('2d');ctx.drawImage(graphics.front,0,0,canvas.width,canvas.height);}
 }
 async function cpuStep() {
@@ -763,6 +771,22 @@ function syncHardwareInputs(){
   machine.hardware.buttons=hardware.buttons.reduce((mask,on,i)=>mask|(on?1<<(7-i):0),0);
   if(machine.cpu&&machine.status()!==Status.Interrupt)machine.syncHardwareInputs();
 }
+function drawHardware(){
+  const irqEnabled=assembled&&machine.cpu.irqEnabled();
+  document.querySelectorAll('[data-irq]').forEach(button=>{button.disabled=!irqEnabled;});
+  $('.irq-module .hardware-note').textContent=hardwareIrqHint(irqEnabled);
+  $('[data-action="reset-hardware"]').disabled=machine.status()===Status.Interrupt;
+  document.querySelectorAll('.led-module .led').forEach((led,i)=>led.classList.toggle('on',Boolean(hardware.leds[i])));
+  document.querySelectorAll('.seven-seg b').forEach((digit,i)=>{
+    const value=hex(hardware.seven[i],2);
+    digit.textContent=value;
+    digit.title=`Segment mask ${value}`;
+  });
+  for(const [id,value] of [['#led-mask',hex(hardware.ledMask,2)],['#seven-value',hex(hardware.sevenValue,4)]]){
+    const field=$(id);
+    if(field!==document.activeElement)field.value=value;
+  }
+}
 function syncHardwareView(){
   hardware.ledMask=machine.hardware.leds;
   hardware.leds=Array.from({length:8},(_,i)=>!!(hardware.ledMask&(1<<(7-i))));
@@ -782,3 +806,4 @@ const printSource=document.createElement('pre');printSource.id='print-source';do
 window.addEventListener('beforeprint',()=>{printSource.textContent=project.files[activeFile]??'';});
 window.matchMedia('(max-width:760px)').addEventListener('change',event=>{if(event.matches&&prefs.sidebarVisible){prefs.sidebarVisible=false;persist();render();}});
 render();
+initializeAccountControls();

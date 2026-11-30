@@ -1,6 +1,6 @@
 # easier68k
 
-A browser workspace for editing Motorola 68000 assembly, running a teaching simulator, and converting binary and Motorola S-record files. The original EASy68K Windows source distributions and help are preserved in the ZIP files in this repository.
+A browser workspace for editing Motorola 68000 assembly, running a teaching simulator, and converting binary and Motorola S-record files. The original EASy68K Windows sources and documentation are available in the upstream repository.
 
 ## Run locally
 
@@ -21,6 +21,18 @@ npm start
 ```
 
 The production server listens on `http://127.0.0.1:41873`. Set `PORT` to choose another port. Restart the Node process after changing backend code. Node may print an experimental WebAssembly module warning.
+
+## Self-host or deploy to Cloudflare
+
+Run `npm ci && npm run build` and serve `dist/` at the root of any static web host. The editor, assembler, simulator, and browser autosave work in this build. Use `npm start` if your installation also needs the Node server's `/api/assemble` endpoint.
+
+For Cloudflare Workers, the included `wrangler.jsonc` deploys the same `dist/` as static assets. Run `npx wrangler login` once, then run `npm run build && npx wrangler deploy`. For automatic deployments, connect the GitHub repository in Workers Builds and set the production branch to `main`, the build command to `npm run build`, and the deploy command to `npx wrangler deploy`.
+
+### Optional sign-in
+
+Set `VITE_CLERK_PUBLISHABLE_KEY` for your Clerk application before building to enable the account controls. For local development, Clerk's CLI can write the publishable key to `.env.local`. Use a development key for local testing and a production key for your configured public domain. The frontend uses only the publishable key.
+
+Guest mode supports editing, assembling, running, autosave, and project import/export. Signing in currently provides account access. Project storage remains browser-local.
 
 ## Editor and assembly
 
@@ -47,7 +59,7 @@ The hardware board uses these fixed memory addresses:
 | Eight toggle switches | `$E00012` | High bit corresponds to the left switch |
 | Eight push buttons | `$E00014` | Active low while held |
 
-Hardware outputs participate in instruction rewind. Hardware inputs reflect the current physical controls. The web board does not emulate automatic IRQs or configurable device addresses.
+Hardware outputs participate in instruction rewind. Hardware inputs reflect the current physical controls. With exceptions enabled, the Hardware view can request autovectored interrupts at levels 1–7. The push buttons remain active-low memory-mapped inputs. Timed IRQs and configurable device addresses are unavailable.
 
 ## EASyBIN
 

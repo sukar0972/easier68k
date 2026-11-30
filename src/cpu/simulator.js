@@ -153,6 +153,16 @@ export class Interpreter {
     this.record(step);
     return this.status;
   }
+  irqEnabled() {
+    return Boolean(this.cpu?.exceptions && (this.status === St.Running || this.status === St.Paused));
+  }
+
+  requestIrq(level) {
+    if (!this.irqEnabled() || !Number.isInteger(level) || level < 1 || level > 7) return false;
+    this.cpu.irq |= 1 << (level - 1);
+    return true;
+  }
+
   stepGetStatus() { return this.step(); }
 
   canUndo() { return this.history.length > 0; }
@@ -284,7 +294,7 @@ export class Interpreter {
         it = { type: 'GetKeyState', value: r === 0 ? { type: 'LastKeys' } : { type: 'Keys', value: [r >>> 24, (r >>> 16) & 255, (r >>> 8) & 255, r & 255] } }; break;
       }
       case 20: it = { type: 'DisplaySignedNumberInField', value: inField(D(1), b(2)) }; break;
-      case 10: case 21: case 22: case 25: case 60: case 62: return SUCCESS;   // printer, font, text window and IRQs: not simulated
+      case 10: case 21: case 22: case 25: case 60: case 62: return SUCCESS;   // printer, font, text window and automatic IRQs: not simulated
       case 30: c.cycles = 0; return SUCCESS;
       case 31: this.setD(1, c.cycles > 0xFFFFFFFF ? 0 : c.cycles); return SUCCESS;
       case 32:
