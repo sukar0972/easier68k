@@ -163,9 +163,11 @@ export class Assembler {
     // cross reference and constant expansion on, macro and structure expansion off.
     this.listFlag = true; this.objFlag = true; this.CEXflag = true; this.BITflag = !!bitFields;
     this.CREflag = true; this.MEXflag = false; this.SEXflag = false; this.WARflag = warnings !== false;
-    this.optionDefaults = { listFlag: this.listFlag, CEXflag: this.CEXflag, BITflag: this.BITflag, CREflag: this.CREflag, MEXflag: this.MEXflag, SEXflag: this.SEXflag, WARflag: this.WARflag };
+    this.listData = ''; this.listPtr = 10;
     this.symbols = new Map();
     this.tmp = [];            // the macro temp file: every macro definition, line by line
+    this.tmpAt = new Map();   // byte offset of a line in the temp file -> its index
+    this.tmpBytes = 0;
     this.startAddress = null;
   }
 
@@ -613,7 +615,7 @@ export class Assembler {
       ['mapROM', '202020202020524F4D20', 'mapROMStart', 'mapROMEnd'], ['mapRead', '20202020205245414420', 'mapReadStart', 'mapReadEnd'],
       ['mapProtected', '50524F54454354454420', 'mapProtectedStart', 'mapProtectedEnd'], ['mapInvalid', '2020494E56414C494420', 'mapInvalidStart', 'mapInvalidEnd'],
     ]) if (this[flag]) this.writeMap(name, this[s], this[e]);
-    this.sRecord = `S8  ${hex(this.entryAddress(), 6)}`;
+    this.sRecord = `S8  ${hex(this.startAddress ?? 0, 6)}`;
     this.byteCount = 4;
     this.writeObj();
   }
@@ -861,7 +863,6 @@ export class Assembler {
     this.nestLevel = 0;
     const main = new Reader(this.entry, this.files[this.entry] ?? '');
     for (this.pass = 0; this.pass < 2; this.pass++) {
-      Object.assign(this, this.optionDefaults);
       this.globalLabel = ''; this.labelNum = 0;
       this.stcLabelI = 0x00000000; this.stcLabelW = 0x10000000; this.stcLabelF = 0x20000000;
       this.stcLabelR = 0x30000000; this.stcLabelD = 0x40000000;
@@ -871,7 +872,6 @@ export class Assembler {
       this.lineNum = 1; this.lineNumL68 = 1; this.endFlag = false;
       this.errorCount = this.warningCount = 0;
       this.skipCond = false; this.lineIdent = '';
-      this.listData = ''; this.listPtr = 10;
       this.inFile = main; main.rewind();
       for (;;) {
         if (this.endFlag) break;
@@ -880,7 +880,7 @@ export class Assembler {
         this.line = line;
         const e = { v: OK };
         this.continuation = false; this.skipList = false; this.printCond = false; this.skipCreateCode = false;
-        this.assemble(this.line, e);
+        this.assemble(this.line, e, true);
         this.lineNum++;
         this.guard();
       }
@@ -895,7 +895,9 @@ export class Assembler {
     if (++this.work > 2_000_000) throw new Error('Assembly is too large or does not terminate (macro or include loop?).');
   }
 
-  assemble(line, e) {
+  assemble(line, e, shared = false) {
+    // In C the caller often passes the global line buffer, which MACRO and
+    // continuation lines overwrite; the listing then shows the buffer's text.
     if (this.pass2 && this.listFlag) this.listLoc();
     const capLine = strcap(line);
     const p = skipSpace(capLine, 0);
@@ -949,8 +951,9 @@ export class Assembler {
       if (e.v > MINOR) this.errorCount++;
       else if (e.v > WARNING) this.warningCount++;
       this.printError(e.v, this.lineNum);
-      if (this.printCond && !this.skipList) { this.listCond(this.skipCond); this.listLine(line, this.lineIdent); }
-      else if ((this.listFlag && (!this.skipCond && !this.skipList)) || e.v > WARNING) this.listLine(line, this.lineIdent);
+      const text = shared ? this.line : line;
+      if (this.printCond && !this.skipList) { this.listCond(this.skipCond); this.listLine(text, this.lineIdent); }
+      else if ((this.listFlag && (!this.skipCond && !this.skipList)) || e.v > WARNING) this.listLine(text, this.lineIdent);
     }
   }
 
@@ -1319,7 +1322,7 @@ export class Assembler {
       this.line = line;
       const error = { v: OK };
       this.skipList = false; this.continuation = false; this.printCond = false;
-      if (line[0] !== '*' && line[1] !== '~') this.assemble(this.line, error);
+      if (line[0] !== '*' && line[1] !== '~') this.assemble(this.line, error, true);
       this.lineNum++;
       this.guard();
     }
@@ -1350,7 +1353,7 @@ export class Assembler {
     if (size) { NEWERROR(e, INV_SIZE_CODE); return; }
     if (label) this.define(label, this.loc, this.pass2, true, e);
     const text = message.replace(/\n$/, '');
-    this.failMessage = text ? text.slice(0, 254) : 'ERROR: Unspecified user defined error.';
+    this.failMessage = text ? text.slice(0, 254) : 'ERROR: Unspecified user defined error. ';
     NEWERROR(e, FAIL_ERROR);
   }
   d_listOn() { this.listFlag = true; this.skipList = true; }
@@ -1488,7 +1491,9 @@ export class Assembler {
   d_macro(size, label, op, e) {
     if (size) NEWERROR(e, INV_SIZE_CODE);
     const error = { v: OK };
-    if (this.pass === 0) this.macroFP = this.tmp.length;
+    // The symbol's value is the macro's byte offset in EASy68K's temp file, a
+    // Windows text file where each line ends in two bytes.
+    if (this.pass === 0) this.macroFP = this.tmpBytes;
     const symbol = this.define(label, this.macroFP, this.pass2, true, error);
     if (error.v === MULTIPLE_DEFS) { NEWERROR(e, MULTIPLE_DEFS); return; }
     if (!symbol) return;
@@ -1499,7 +1504,11 @@ export class Assembler {
       const line = this.inFile.gets();
       if (line === null) break;
       this.line = line;
-      if (this.pass === 0) this.tmp.push(line);
+      if (this.pass === 0) {
+        this.tmpAt.set(this.tmpBytes, this.tmp.length);
+        this.tmp.push(line);
+        this.tmpBytes += line.length + (line.endsWith('\n') ? 1 : 0);
+      }
       this.lineNum++;
       const token = tokenize(line, ' \t\n');
       if (ieq(tk(token, 1), 'MACRO')) { NEWERROR(e, NO_ENDM); this.noENDM = true; return; }
@@ -1555,7 +1564,7 @@ export class Assembler {
     if (this.pass2 && this.listFlag && !this.skipList) { this.listLoc(); this.listLine(this.line, this.lineIdent); }
     this.labelNum++;
     const labelNumA = String(this.labelNum);
-    let endmFlag = false, pos = this.macroFP;
+    let endmFlag = false, pos = this.tmpAt.get(this.macroFP) ?? this.tmp.length;
     while (!endmFlag && pos < this.tmp.length) {
       const raw = this.tmp[pos++];
       const capLine = strcap(raw);
@@ -1610,7 +1619,7 @@ export class Assembler {
         this.printCond = true;
         this.skipCreateCode = true;
       }
-      if (!this.noENDM) this.assemble(this.line, error);
+      if (!this.noENDM) this.assemble(this.line, error, true);
       this.guard();
       pos = tempFP;
     }
@@ -1864,7 +1873,7 @@ export class Assembler {
       const names = [...this.symbols.keys()].sort((a, b) => hashOf(a) - hashOf(b) || strcmp(a, b));
       for (const name of names) this.listing.push(`${name.padEnd(18)}  ${hexN(this.symbols.get(name).value, 1)}\n`);
     }
-    this.listing[0] = `${hex(this.entryAddress(), 8)} Starting Address\n`;
+    this.listing[0] = `${hex(this.startAddress ?? 0, 8)} Starting Address\n`;
   }
 }
 

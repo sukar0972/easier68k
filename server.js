@@ -37,5 +37,5 @@ export function createAppServer() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   createAppServer().listen(port, '127.0.0.1', () =>
-    console.log(`Web68K listening at http://127.0.0.1:${port}`));
+    console.log(`easier68k listening at http://127.0.0.1:${port}`));
 }

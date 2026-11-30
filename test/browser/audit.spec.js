@@ -197,7 +197,7 @@ test('malformed and empty project imports leave the current project usable', asy
 
 test('all Help dialogs and View menu entries open their intended content', async ({ page }) => {
   await load(page);
-  for (const [command, title] of [['Quick reference','Web68K Workbench'],['Instruction set','68000 instruction set'],['About Web68K','About Web68K']]) {
+  for (const [command, title] of [['Quick reference','easier68k Workbench'],['Instruction set','68000 instruction set'],['About easier68k','About easier68k']]) {
     await menu(page,'Help',command); await expect(page.locator('#dialog-title')).toHaveText(title); await page.locator('.dialog-actions button').click();
   }
   for (const [command, name] of [['Memory','memory'],['Stack','stack'],['Breakpoints','breakpoints'],['Hardware','hardware'],['Output window','output'],['Trace log','trace'],['Symbol table','symbols'],['Listing','source']]) {
@@ -280,7 +280,17 @@ test('auto trace delay, settings cancellation, exception reporting and 68020 exp
   await page.keyboard.press('F9'); await expect(page.locator('#status-text')).toContainText('Assembled'); await page.locator('[data-tab="simulator"]').click(); await action(page,'run');
   await expect(page.locator('#sim-console')).toContainText('TRAP exception occurred at location 1002. Execution halted');
   await page.locator('[data-tab="editor"]').click(); await page.locator('#source-editor').fill(' ORG $1000\nSTART BFSET D0{0:8}\n SIMHALT\n END START');
-  await menu(page,'Options','68020 assembly'); await page.keyboard.press('F9'); await expect(page.locator('#status-text')).toContainText('Assembled');
+  const assemblyToggle = page.getByRole('button', { name: '68020 assembly', exact: true });
+  const openOptions = () => page.getByRole('link', { name: 'Options', exact: true }).click();
+  await openOptions();
+  await expect(assemblyToggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(assemblyToggle).toContainText('Off');
+  await assemblyToggle.click();
+  await openOptions();
+  await expect(assemblyToggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(assemblyToggle).toContainText('On');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('F9'); await expect(page.locator('#status-text')).toContainText('Assembled');
   // Sim68K runs bit-field instructions when the program was assembled for them.
   await page.locator('[data-tab="simulator"]').click(); await action(page,'run'); await expect(page.locator('#sim-status')).toHaveText('SIMHALT'); await expect(reg(page,'D0')).toHaveText('FF000000');
 });

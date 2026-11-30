@@ -30,6 +30,41 @@ test('output tasks resume, editor changes invalidate, and reload stays usable', 
   expect(errors).toEqual([]);
 });
 
+test('simulator console resizes by drag and keyboard and keeps its size across tabs', async ({ page }) => {
+  await load(page);
+  const handle = page.getByRole('separator', { name: 'Resize simulator console' });
+  const pane = page.locator('#sim-console-pane');
+  const initialHeight = (await pane.boundingBox()).height;
+  const grip = await handle.boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y - 100);
+  await page.mouse.up();
+  const expandedHeight = (await pane.boundingBox()).height;
+  expect(expandedHeight).toBeGreaterThan(initialHeight + 50);
+
+  await handle.press('ArrowDown');
+  const reducedHeight = (await pane.boundingBox()).height;
+  expect(reducedHeight).toBeLessThan(expandedHeight);
+  await page.locator('[data-tab="editor"]').click();
+  await page.locator('[data-tab="simulator"]').click();
+  expect((await pane.boundingBox()).height).toBe(reducedHeight);
+});
+
+test('simulator console font controls resize the text and save the selected size', async ({ page }) => {
+  await load(page);
+  const consoleOutput = page.locator('#sim-console');
+  await expect(consoleOutput).toHaveCSS('font-size', '11px');
+  const larger = page.getByRole('button', { name: 'Increase console font size' });
+  await larger.click();
+  await larger.click();
+  await page.getByRole('button', { name: 'Decrease console font size' }).click();
+  await expect(consoleOutput).toHaveCSS('font-size', '12px');
+  await page.reload();
+  await page.locator('[data-tab="simulator"]').click();
+  await expect(consoleOutput).toHaveCSS('font-size', '12px');
+});
+
 test('simulator breakpoints toggle and stop before the instruction', async ({ page }) => {
   await load(page);
   const dot = page.locator('.sim-code-row [data-breakline="4"]');

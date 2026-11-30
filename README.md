@@ -1,4 +1,4 @@
-# Web68K
+# easier68k
 
 A browser workspace for editing Motorola 68000 assembly, running a teaching simulator, and converting binary and Motorola S-record files. The original EASy68K Windows source distributions and help are preserved in the ZIP files in this repository.
 

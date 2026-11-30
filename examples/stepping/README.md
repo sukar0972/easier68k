@@ -1,6 +1,6 @@
 # Programs for checking single stepping
 
-Open any `.X68` file here in Web68K, assemble with F9, and select Simulator → Source. Use **Trace into** or F11 to execute one instruction. **Step over** or F10 executes a subroutine call through its return. Comments, labels without instructions, and assembly directives do not consume execution steps.
+Open any `.X68` file here in easier68k, assemble with F9, and select Simulator → Source. Use **Trace into** or F11 to execute one instruction. **Step over** or F10 executes a subroutine call through its return. Comments, labels without instructions, and assembly directives do not consume execution steps.
 
 These 14 programs have independently specified execution paths and expected register values in `test/fixtures/stepping-programs.js`:
 
