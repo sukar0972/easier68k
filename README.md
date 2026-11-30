@@ -63,12 +63,8 @@ npm run test:browser
 
 `npm test` covers assembly output, diagnostics, server errors, the development API, hardware memory, history, keyboard state, and binary conversions. It also compares the simulator with EASy68K's own Sim68K code, as described above. Browser tests cover execution, breakpoints, input, asynchronous cancellation, stale builds, hardware controls, graphics, and binary navigation/export. To use an existing Chromium installation, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its executable path.
 
-See [QA.md](QA.md) for the complete workbench audit, repairs, and verification limits.
-
-The [deep execution audit](DEEP_AUDIT.md) is a record of the earlier s68k-based simulator, which has been replaced.
-
 ## Original project
 
-The original editor was written by Tim Larson, with assembler work by Paul McKee and Charles Kelly. The original simulator includes work by Paul McKee, Charles Kelly, and Eric Nelson. EASyBIN was written by Charles Kelly. See `License.txt`, `GNU General Public License.htm`, and the bundled help for original licensing and credits. Desktop compilation instructions remain in `Instructions.txt`.
+The original editor was written by Tim Larson, with assembler work by Paul McKee and Charles Kelly. The original simulator includes work by Paul McKee, Charles Kelly, and Eric Nelson. EASyBIN was written by Charles Kelly. See `License.txt` and `GNU General Public License.htm` for licensing, and the [original EASy68K repository](https://github.com/ProfKelly/EASy68K) for the Windows sources, documentation, and build instructions.
 
 The workbench uses Bootstrap 5.3.8 from npm. Vite bundles its CSS and dropdown JavaScript locally, so the UI does not depend on a CDN.

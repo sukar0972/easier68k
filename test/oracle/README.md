@@ -1,6 +1,6 @@
 # EASy68K test oracles
 
-`sim68k/` holds EASy68K's own simulator CPU code from `Sim68Kv5.16.1.zip` (GPL), prepared to build natively so tests can compare the JavaScript port with the original:
+`sim68k/` holds the original Sim68K 5.16.1 CPU code (GPL), prepared to build natively so tests can compare the JavaScript port with the original:
 
 - `run_a.cpp` and `run_b.cpp` are RUN.CPP without `runprog()` (lines 30-637 and 746 onward), `code.cpp` is CODE1.CPP to CODE8.CPP, `code9.cpp` is CHK, ILLEGAL, RESET, STOP, TRAPV and the line A/F handlers from CODE9.CPP, with a `TRAP` stub (TRAP #15 does nothing; other vectors return TRAP_TRAP), and `utils.cpp` is UTILS.CPP.
 - Every `long` became `int`, because Sim68K was built where `long` is 32 bits. Two Borland extensions were rewritten as standard C++: `(uint)EV1 >>= 1` in ROXR and `&(static_cast<long>(bit_no))` in BIT_OP.
@@ -10,7 +10,7 @@
 
 `build.mjs` compiles it with `g++` into `bin/`, which is not committed.
 
-`edit68k/` contains the assembler sources from `Edit68Kv5.16.1.zip` (GPL).
+`edit68k/` contains the original Edit68K 5.16.1 assembler sources (GPL).
 The native driver emits S-records, listings and messages. The Windows UI
 stubs also reproduce fixed-width tabs, Borland string conversions and the
 CRLF byte offsets used for macro definitions. The port uses 32-bit integers
