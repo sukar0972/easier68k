@@ -84,14 +84,14 @@ export class Program {
 class CpuState {
   constructor(c) {
     this.D = c.D.slice(); this.A = c.A.slice();
-    this.result_v = c.vars.result; this.global_temp = c.vars.global_temp;
+    this.vars = { ...c.vars };
     this.PC = c.PC; this.SR = c.SR; this.OLD_PC = c.OLD_PC; this.cycles = c.cycles; this.exec_result = c.exec_result;
     this.errflg = c.errflg; this.source = c.source; this.dest = c.dest; this.result = c.result; this.EV1 = c.EV1; this.EV2 = c.EV2;
     this.stopInstruction = c.stopInstruction; this.irq = c.irq; this.trace_bit = c.trace_bit; this.simhalted = c.simhalted; this.halt = c.halt;
   }
   restore(c) {
     c.D.set(this.D); c.A.set(this.A);
-    c.vars.result = this.result_v; c.vars.global_temp = this.global_temp;
+    c.vars = { ...this.vars };
     c.PC = this.PC; c.SR = this.SR; c.OLD_PC = this.OLD_PC; c.cycles = this.cycles; c.exec_result = this.exec_result;
     c.errflg = this.errflg; c.source = this.source; c.dest = this.dest; c.result = this.result; c.EV1 = this.EV1; c.EV2 = this.EV2;
     c.stopInstruction = this.stopInstruction; c.irq = this.irq; c.trace_bit = this.trace_bit; c.simhalted = this.simhalted; c.halt = this.halt;

@@ -107,10 +107,13 @@ export class Machine {
 
   syncHardwareInputs() {
     if (!this.cpu) return;
-    const mem = this.cpu.cpu?.memory;
-    if (!mem) return;
-    mem[0xe00012] = this.hardware.switches & 255;   // host inputs: not journaled, like before (written outside a poke)
-    mem[0xe00014] = (~this.hardware.buttons) & 255;
+    const cpu = this.cpu.cpu;
+    if (!cpu) return;
+    const switches = this.hardware.switches & 255, buttons = (~this.hardware.buttons) & 255;
+    if (cpu.journal) {   // inside a poke: journal the writes so rewind restores them
+      this.cpu.writeMemoryBytes(0xe00012, Uint8Array.of(switches));
+      this.cpu.writeMemoryBytes(0xe00014, Uint8Array.of(buttons));
+    } else { cpu.memory[0xe00012] = switches; cpu.memory[0xe00014] = buttons; }
   }
 
   syncHardwareOutputs() {
