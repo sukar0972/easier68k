@@ -19,7 +19,7 @@ async function enterInput(page, input) {
 for (const example of steppingPrograms) test(`line by line: ${example.name}`, async ({page}, testInfo) => {
   test.setTimeout(60000);
   const errors=[]; page.on('pageerror', e=>errors.push(e.message));
-  await page.goto('/');
+  await page.goto('/app/');
   await page.locator('#source-editor').fill(example.source);
   await page.keyboard.press('F9');
   await expect(page.locator('#status-text')).toContainText('Assembled');

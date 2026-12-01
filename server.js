@@ -26,7 +26,7 @@ export function createAppServer() {
       if (!path.startsWith(root + sep) && path !== root) {
         res.writeHead(403); res.end('Forbidden'); return;
       }
-      if (requested === '/' || !extname(requested)) path = join(root, 'index.html');
+      if (requested === '/app') path = join(root, 'app', 'index.html');
       await respondFile(res, path);
     } catch (error) {
       if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' });

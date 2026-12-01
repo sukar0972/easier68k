@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import {toSRecord} from '../../src/binutils.js';
 
 async function load(page,source){
-  await page.goto('/');await page.locator('#source-editor').fill(source);await page.keyboard.press('F9');
+  await page.goto('/app/');await page.locator('#source-editor').fill(source);await page.keyboard.press('F9');
   await expect(page.locator('#status-text')).toContainText('Assembled');await page.locator('[data-tab="simulator"]').click();
 }
 const action=(page,name)=>page.locator(`[data-action="${name}"]`).click();
@@ -91,7 +91,7 @@ test('file writes keep arbitrary bytes for text extensions and rewind removes th
 });
 
 test('invalid and overly sparse S-record imports preserve data and output range',async({page})=>{
-  const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('/');await page.locator('[data-tab="easybin"]').click();
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('/app/');await page.locator('[data-tab="easybin"]').click();
   await page.locator('#bin-file-input').setInputFiles({name:'valid.bin',mimeType:'application/octet-stream',buffer:Buffer.from([65,66,67,68])});
   await page.locator('#bin-length').fill('2');await page.locator('#bin-length').press('Tab');
   await page.locator('#bin-srecord').fill('S1052000414200');await action(page,'bin-load-srec');await expect(page.locator('#bin-length')).toHaveValue('2');
@@ -103,7 +103,7 @@ test('invalid and overly sparse S-record imports preserve data and output range'
 });
 
 test('import format accounts for an entry point above the data address range',async({page})=>{
-  await page.goto('/');await page.locator('[data-tab="easybin"]').click();await page.locator('#bin-srecord').fill(toSRecord(Uint8Array.of(1),0x1000,0x1000000,'S3'));await action(page,'bin-load-srec');
+  await page.goto('/app/');await page.locator('[data-tab="easybin"]').click();await page.locator('#bin-srecord').fill(toSRecord(Uint8Array.of(1),0x1000,0x1000000,'S3'));await action(page,'bin-load-srec');
   await expect(page.locator('#bin-format')).toHaveValue('S3');await expect(page.locator('#bin-entry')).toHaveValue('1000000');
 });
 

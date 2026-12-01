@@ -9,6 +9,6 @@ export default defineConfig({
       });
     },
   }],
-  build: { target: 'esnext' },
+  build: { target: 'esnext', rollupOptions: { input: ['index.html', 'app/index.html'] } },
   server: { allowedHosts: ['ai-os.tail49140.ts.net'] },
 });

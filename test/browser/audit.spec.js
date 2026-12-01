@@ -8,7 +8,7 @@ async function menu(page, group, command) {
   await page.locator('.dropdown-menu').getByRole('link', { name: command, exact: true }).click();
 }
 async function load(page, source = demo) {
-  await page.goto('/');
+  await page.goto('/app/');
   await page.locator('#source-editor').fill(source);
   await page.keyboard.press('F9');
   await expect(page.locator('#status-text')).toContainText('Assembled');
@@ -144,7 +144,7 @@ test('hardware manual masks, reset, and memory view agree', async ({ page }) => 
 });
 
 test('source new, save as, download, close, project import/export and autosave', async ({ page }) => {
-  await page.goto('/'); await prompts(page,['SECOND'], () => menu(page,'File','New source'));
+  await page.goto('/app/'); await prompts(page,['SECOND'], () => menu(page,'File','New source'));
   await expect(page.locator('#source-editor')).toBeEmpty(); await page.locator('#source-editor').fill(demo);
   await prompts(page,['RENAMED'], () => menu(page,'File','Save as…'));
   await expect(page.locator('.active-file')).toContainText('RENAMED.X68');
@@ -158,7 +158,7 @@ test('source new, save as, download, close, project import/export and autosave',
 });
 
 test('source imports, include and binary data assemble, diagnostics select the bad line', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   await page.locator('#file-input').setInputFiles([file('main.X68',' ORG $1000\n INCLUDE "value.inc"\nSTART MOVEQ #VALUE,D1\n SIMHALT\n INCBIN "data.bin"\n END START'),file('value.inc','VALUE EQU 42')]);
   await page.locator('#data-input').setInputFiles(file('data.bin',[1,2,3,4]));
   await page.locator('.tree-file[data-file="main.X68"]').click(); await page.keyboard.press('F9'); await expect(page.locator('#status-text')).toContainText('Assembled');
@@ -170,7 +170,7 @@ test('source imports, include and binary data assemble, diagnostics select the b
 });
 
 test('find, find next, replace all, comment, uncomment, selection and editor options', async ({ page }) => {
-  await page.goto('/'); const ed=page.locator('#source-editor'); await ed.fill('alpha beta alpha\n second line'); await ed.press('Control+Home');
+  await page.goto('/app/'); const ed=page.locator('#source-editor'); await ed.fill('alpha beta alpha\n second line'); await ed.press('Control+Home');
   await page.keyboard.press('Control+f'); await page.locator('#find-query').fill('alpha'); await page.locator('#find-form button[type="submit"]').click();
   expect(await ed.evaluate(e=>[e.selectionStart,e.selectionEnd])).toEqual([0,5]);
   await menu(page,'Edit','Find next'); expect(await ed.evaluate(e=>[e.selectionStart,e.selectionEnd])).toEqual([11,16]);
@@ -184,12 +184,12 @@ test('find, find next, replace all, comment, uncomment, selection and editor opt
 });
 
 test('Edit menu undo and redo operate on the source', async ({ page }) => {
-  await page.goto('/'); const ed=page.locator('#source-editor'); await ed.fill(''); await ed.pressSequentially('hello');
+  await page.goto('/app/'); const ed=page.locator('#source-editor'); await ed.fill(''); await ed.pressSequentially('hello');
   await menu(page,'Edit','Undo'); expect(await ed.inputValue()).not.toBe('hello'); await menu(page,'Edit','Redo'); await expect(ed).toHaveValue('hello');
 });
 
 test('malformed and empty project imports leave the current project usable', async ({ page }) => {
-  await page.goto('/'); const ed=page.locator('#source-editor'); const original=await ed.inputValue();
+  await page.goto('/app/'); const ed=page.locator('#source-editor'); const original=await ed.inputValue();
   for (const data of ['{', JSON.stringify({format:'easy68k-project',files:{}}),JSON.stringify({format:'easy68k-project',files:{bad:12}})]) {
     await page.locator('#project-input').setInputFiles(file('invalid.json',data)); await expect(ed).toHaveValue(original);
   }
@@ -207,7 +207,7 @@ test('all Help dialogs and View menu entries open their intended content', async
 });
 
 test('EASyBIN S-record formats, edits, relocation, range padding, and split downloads', async ({ page }) => {
-  await page.goto('/'); await page.locator('[data-tab="easybin"]').click();
+  await page.goto('/app/'); await page.locator('[data-tab="easybin"]').click();
   await page.locator('#bin-file-input').setInputFiles(file('sample.bin',[0,1,2,3,4,5,6,7]));
   await page.locator('.bin-byte').first().fill('41'); await page.keyboard.press('Tab'); await expect(page.locator('.bin-memory-row code').first()).toContainText('A');
   await page.locator('#bin-base').fill('1000'); await page.locator('#bin-base').press('Tab'); await page.locator('#bin-entry').fill('1000'); await page.locator('#bin-entry').press('Tab');
@@ -227,7 +227,7 @@ test('EASyBIN S-record formats, edits, relocation, range padding, and split down
 });
 
 test('EASyBIN paste, invalid checksum, fills, copy, new and file format detection', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read','clipboard-write']); await page.goto('/'); await page.locator('[data-tab="easybin"]').click();
+  await context.grantPermissions(['clipboard-read','clipboard-write']); await page.goto('/app/'); await page.locator('[data-tab="easybin"]').click();
   const srec=toSRecord(Uint8Array.of(65,66),0x2000,0x2000,'S2');
   await page.locator('#bin-srecord').fill(srec); await action(page,'bin-load-srec'); await expect(page.locator('#bin-base')).toHaveValue('002000');
   await prompts(page,['2001','3','43'],()=>action(page,'bin-fill'));
@@ -296,7 +296,7 @@ test('auto trace delay, settings cancellation, exception reporting and 68020 exp
 });
 
 test('autosave can be disabled without overwriting the saved project', async ({ page }) => {
-  await page.goto('/'); await page.locator('#source-editor').fill('saved source');
+  await page.goto('/app/'); await page.locator('#source-editor').fill('saved source');
   await menu(page,'Options','Editor options…'); await page.locator('#pref-autosave').uncheck(); await page.locator('#editor-settings button').filter({hasText:'Apply'}).click();
   await page.locator('#source-editor').fill('temporary source'); await page.reload(); await expect(page.locator('#source-editor')).toHaveValue('saved source');
 });
@@ -356,7 +356,7 @@ test('range dialogs cancel without mutations and reject oversized allocations',a
 });
 
 test('Save as downloads the newly named source and clipboard failure reports failure',async({page})=>{
-  await page.goto('/');await page.locator('#source-editor').fill(demo);
+  await page.goto('/app/');await page.locator('#source-editor').fill(demo);
   const result=await download(page,()=>prompts(page,['COPY'],()=>menu(page,'File','Save as…')));expect(result.name).toBe('COPY.X68');expect(result.bytes.toString()).toBe(demo);
   await page.keyboard.press('F9');await expect(page.locator('#status-text')).toContainText('Assembled');await page.locator('[data-tab="simulator"]').click();await view(page,'symbols');
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw new Error('denied');}},configurable:true}));
@@ -372,13 +372,13 @@ test('file open reads imported project data and file dialogs return selected nam
 
 
 test('Problems tab shows diagnostics on narrow screens and marks the selected artifact',async({page})=>{
-  await page.goto('/');await page.setViewportSize({width:600,height:800});await page.locator('#source-editor').fill(' ORG $1000\nSTART BADOP\n END START');await page.keyboard.press('F9');await expect(page.locator('#status-text')).toContainText('failed');
+  await page.goto('/app/');await page.setViewportSize({width:600,height:800});await page.locator('#source-editor').fill(' ORG $1000\nSTART BADOP\n END START');await page.keyboard.press('F9');await expect(page.locator('#status-text')).toContainText('failed');
   await page.locator('[data-command="Toggle problems"]').click();await expect(page.locator('.problems')).toBeVisible();await expect(page.locator('.diagnostic.error').first()).toBeVisible();await expect(page.locator('#build-artifact')).toBeHidden();
   await page.locator('[data-command="Toggle listing"]').click();await expect(page.locator('[data-command="Toggle listing"]')).toHaveClass(/selected/);await expect(page.locator('[data-command="Toggle problems"]')).not.toHaveClass(/selected/);
 });
 
 
 test('print layout contains the complete source with the workbench hidden',async({page})=>{
-  await page.goto('/');const source=Array.from({length:200},(_,i)=>`* source line ${i+1}`).join('\n');await page.locator('#source-editor').fill(source);
+  await page.goto('/app/');const source=Array.from({length:200},(_,i)=>`* source line ${i+1}`).join('\n');await page.locator('#source-editor').fill(source);
   await page.evaluate(()=>window.dispatchEvent(new Event('beforeprint')));await page.emulateMedia({media:'print'});await expect(page.locator('#print-source')).toBeVisible();await expect(page.locator('#print-source')).toHaveText(source);await expect(page.locator('#app')).toBeHidden();
 });

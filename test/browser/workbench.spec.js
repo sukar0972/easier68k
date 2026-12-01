@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 const source = ' ORG $1000\nSTART MOVEQ #3,D0\n MOVEQ #7,D1\n TRAP #15\n MOVEQ #42,D1\n SIMHALT\n END START';
 async function load(page, text = source) {
-  await page.goto('/');
+  await page.goto('/app/');
   await page.locator('#source-editor').fill(text);
   await page.locator('.tab-actions [data-command="Assemble"]').click();
   await expect(page.locator('#status-text')).toContainText('Assembled');
@@ -88,7 +88,7 @@ test('input waits then resumes the original run', async ({ page }) => {
 });
 
 test('binary navigation preserves base and exports, length affects every exporter', async ({ page }) => {
-  await page.goto('/'); await page.locator('[data-tab="easybin"]').click();
+  await page.goto('/app/'); await page.locator('[data-tab="easybin"]').click();
   const bytes = Buffer.from(Array.from({ length: 4096 }, (_, i) => i & 255));
   await page.locator('#bin-file-input').setInputFiles({ name: 'data.bin', mimeType: 'application/octet-stream', buffer: bytes });
   await page.locator('[data-action="bin-next"]').click();
@@ -195,7 +195,7 @@ test('keyboard polling observes actual simulator key events', async ({ page }) =
 });
 
 test('reassembly ignores stale responses and failed builds cannot execute', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   await page.route('**/api/assemble', async route => {
     const response = await route.fetch();
     if (route.request().postDataJSON().files['HELLO.X68'].includes('#11')) await new Promise(resolve => setTimeout(resolve, 250));
@@ -248,7 +248,7 @@ test('warning and history settings apply and persist', async ({ page }) => {
 });
 
 test('workbench menus support keyboard navigation and layout stays usable at smaller widths', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   const fileMenu = page.getByRole('link', { name: 'File', exact: true });
   await fileMenu.click();
   await expect(fileMenu).toHaveAttribute('aria-expanded', 'true');

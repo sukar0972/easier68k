@@ -14,6 +14,7 @@ import upIcon from 'heroicons/24/outline/arrow-up.svg?raw';
 import downIcon from 'heroicons/24/outline/arrow-down.svg?raw';
 import './style.css';
 import { attachAccountControls, initializeAccountControls } from './account.js';
+import { openCloudFiles } from './cloud-files.js';
 import { Machine, Status, diagnosticsHtml, escapeHtml, hex } from './machine.js';
 import { parseSRecord, toSRecord, splitBinary, outputBytes, denseSRecordBytes as denseBytes } from './binutils.js';
 import { Keyboard } from './keyboard.js';
@@ -822,4 +823,28 @@ const printSource=document.createElement('pre');printSource.id='print-source';do
 window.addEventListener('beforeprint',()=>{printSource.textContent=project.files[activeFile]??'';});
 window.matchMedia('(max-width:760px)').addEventListener('change',event=>{if(event.matches&&prefs.sidebarVisible){prefs.sidebarVisible=false;persist();render();}});
 render();
-initializeAccountControls();
+if(new URLSearchParams(location.search).get('help')==='quick')showHelp();
+initializeAccountControls(() => {
+  const source = { name: activeFile, content: project.files[activeFile] ?? '' };
+  showDialog('Cloud source files', `
+    <div data-cloud-panel>
+    <p>Save individual .X68 or .ASM files to your account.</p>
+    <button type="button" data-cloud-save>Save ${escapeHtml(source.name)} to account</button>
+    <p class="mt-2" role="status">Loading cloud files…</p>
+    <ul class="list-unstyled mb-0"></ul>
+    </div>
+  `);
+  const dialog = $('#dialog');
+  openCloudFiles(dialog, source, ({ name, content }) => {
+    if (!confirmReplace(name, content)) return;
+    invalidateAssembly();
+    project.files[name] = content;
+    activeFile = name;
+    tab = 'editor';
+    dirty = false;
+    dialog.close();
+    persist();
+    render();
+    setStatus(`Opened ${name} from your account`);
+  });
+});

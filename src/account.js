@@ -1,6 +1,7 @@
 const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 const controls = document.createElement('div');
 controls.className = 'account-controls';
+let clerkClient;
 
 export function attachAccountControls(slot) {
   if (publishableKey) slot.replaceWith(controls);
@@ -18,12 +19,17 @@ function loadClerkUi(key) {
   });
 }
 
-export async function initializeAccountControls() {
+export async function getSessionToken() {
+  return clerkClient?.session?.getToken();
+}
+
+export async function initializeAccountControls(openCloudFiles) {
   if (!publishableKey) return;
   try {
     const [{ Clerk }] = await Promise.all([import('@clerk/clerk-js'), loadClerkUi(publishableKey)]);
     const clerk = new Clerk(publishableKey);
     await clerk.load({ ui: { ClerkUI: window.__internal_ClerkUICtor } });
+    clerkClient = clerk;
     let profile = null;
     let signedIn;
     function update() {
@@ -34,6 +40,12 @@ export async function initializeAccountControls() {
       controls.replaceChildren();
       profile = null;
       if (signedIn) {
+        const cloud = document.createElement('button');
+        cloud.type = 'button';
+        cloud.className = 'btn btn-sm btn-outline-secondary';
+        cloud.textContent = 'Cloud files';
+        cloud.addEventListener('click', openCloudFiles);
+        controls.append(cloud);
         profile = document.createElement('div');
         controls.append(profile);
         clerk.mountUserButton(profile);

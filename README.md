@@ -26,13 +26,15 @@ The production server listens on `http://127.0.0.1:41873`. Set `PORT` to choose 
 
 Run `npm ci && npm run build` and serve `dist/` at the root of any static web host. The editor, assembler, simulator, and browser autosave work in this build. Use `npm start` if your installation also needs the Node server's `/api/assemble` endpoint.
 
-For Cloudflare Workers, the included `wrangler.jsonc` deploys the same `dist/` as static assets. Run `npx wrangler login` once, then run `npm run build && npx wrangler deploy`. For automatic deployments, connect the GitHub repository in Workers Builds and set the production branch to `main`, the build command to `npm run build`, and the deploy command to `npx wrangler deploy`.
+For Cloudflare Workers, the included `wrangler.jsonc` deploys the same `dist/` as static assets and routes cloud file requests to the Worker. Run `npx wrangler login` once, then run `npm run build && npx wrangler deploy`. For automatic deployments, connect the GitHub repository in Workers Builds and set the production branch to `main`, the build command to `npm run build`, and the deploy command to `npx wrangler deploy`.
 
 ### Optional sign-in
 
 Set `VITE_CLERK_PUBLISHABLE_KEY` for your Clerk application before building to enable the account controls. For local development, Clerk's CLI can write the publishable key to `.env.local`. Use a development key for local testing and a production key for your configured public domain. The frontend uses only the publishable key.
 
-Guest mode supports editing, assembling, running, autosave, and project import/export. Signing in currently provides account access. Project storage remains browser-local.
+Guest mode supports editing, assembling, running, autosave, and project import/export. The landing page is at `/` and the editor is at `/app/`. Signed-in users can open **Cloud files** in the editor toolbar to save, open, and delete individual `.X68` and `.ASM` source files. Browser autosave and the Save download operate independently. Cloud storage accepts up to 200 files per account and 256 KiB per file. It stores source text, filenames, and revision metadata. Binary files, settings, breakpoints, and simulator state remain local.
+
+For your own Cloudflare deployment with cloud saves, replace the D1 database ID and `CLERK_ISSUER` in `wrangler.jsonc` with your database and Clerk Frontend API origin. Apply the schema with `npx wrangler d1 migrations apply easier68k-source --remote` before deploying. Set `VITE_CLERK_PUBLISHABLE_KEY` to the matching Clerk instance at build time. The Worker verifies session tokens against that instance's public keys.
 
 ## Editor and assembly
 

@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 const editor = page => page.locator('#source-editor');
 const stored = page => page.evaluate(() => JSON.parse(localStorage.getItem('web68k-studio-v1')).project);
 async function assemble(page, source) {
-  await page.goto('/');
+  await page.goto('/app/');
   await editor(page).fill(source);
   await page.keyboard.press('F9');
   await expect(page.locator('#status-text')).toContainText('Assembled');
@@ -11,7 +11,7 @@ async function assemble(page, source) {
 }
 
 test('declining a replace or delete keeps the source', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   const original = await editor(page).inputValue();
   page.on('dialog', dialog => dialog.type() === 'prompt' ? dialog.accept('HELLO.X68') : dialog.dismiss());
   for (const command of ['New source', 'Close file']) {
@@ -22,7 +22,7 @@ test('declining a replace or delete keeps the source', async ({ page }) => {
 });
 
 test('breakpoints follow edits and a leading newline survives reload', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   await page.locator('#source-gutter [data-breakline="2"]').click();
   const source = '\n' + await editor(page).inputValue();
   await editor(page).fill(source);
@@ -33,7 +33,7 @@ test('breakpoints follow edits and a leading newline survives reload', async ({ 
 
 test('a stale tab does not overwrite newer work', async ({ context }) => {
   const first = await context.newPage(), second = await context.newPage();
-  await first.goto('/'); await second.goto('/');
+  await first.goto('/app/'); await second.goto('/app/');
   await editor(first).fill('* newer');
   await editor(second).fill('* stale');
   expect((await stored(first)).files['HELLO.X68']).toBe('* newer');
@@ -78,7 +78,7 @@ test('an empty stack shows no addresses past memory and bits are numbered from t
 
 test('copy program and paste at cursor use the clipboard and can be undone', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.goto('/');
+  await page.goto('/app/');
   await editor(page).fill('AB');
   await page.getByRole('button', { name: 'Copy program' }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('AB');
@@ -91,7 +91,7 @@ test('copy program and paste at cursor use the clipboard and can be undone', asy
 });
 
 test('right-click is native and app edits can be undone', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   await editor(page).fill('one');
   await page.evaluate(() => document.addEventListener('contextmenu', e => { window.blocked = e.defaultPrevented; }));
   await editor(page).selectText();
@@ -111,7 +111,7 @@ test('right-click is native and app edits can be undone', async ({ page }) => {
 });
 
 test('line numbers scroll with a long program', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   await editor(page).fill(Array.from({ length: 200 }, () => ' NOP').join('\n'));
   await editor(page).press('Control+End');
   await expect(page.locator('#source-gutter span').last()).toBeInViewport();
