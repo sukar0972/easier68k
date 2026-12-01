@@ -125,7 +125,7 @@ function renderApp(){
   if(refocus)$(refocus)?.focus();
 }
 function enhanceBootstrap(root){
-  root.querySelectorAll('button:not(.dropdown-item):not(.tree-file):not(.breakpoint-dot):not(.register-cell):not(.memory-address)').forEach(button=>{
+  root.querySelectorAll('button:not(.toggle-switch):not(.push-button):not(.dropdown-item):not(.tree-file):not(.breakpoint-dot):not(.register-cell):not(.memory-address)').forEach(button=>{
     button.classList.add('btn','btn-sm');
     if(button.classList.contains('assemble-btn'))button.classList.add('btn-success');
     else if(![...button.classList].some(name=>/^btn-(primary|secondary|success|danger|warning|info|light|dark|link|outline-)/.test(name)))button.classList.add('btn-outline-secondary');

@@ -184,6 +184,17 @@ test('hardware controls drive program memory and momentary active-low buttons', 
   await expect(page.locator('#led-mask')).toHaveValue('80');
   await page.locator('[data-button="0"]').dispatchEvent('pointerup');
   await expect(page.locator('[data-button="0"]')).not.toHaveClass(/\bon\b/);
+
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.locator('.board-module.switches').evaluate(panel => {
+      const bounds = panel.getBoundingClientRect();
+      return [...panel.querySelectorAll('button')].every(button => {
+        const { left, right } = button.getBoundingClientRect();
+        return left >= bounds.left && right <= bounds.right && button.scrollWidth <= button.clientWidth;
+      });
+    })).toBe(true);
+  }
 });
 
 test('keyboard polling observes actual simulator key events', async ({ page }) => {
