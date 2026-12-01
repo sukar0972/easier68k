@@ -107,15 +107,26 @@ export class Machine {
 
   syncHardwareInputs() {
     if (!this.cpu) return;
-    this.cpu.writeMemoryBytes(0xe00012, Uint8Array.of(this.hardware.switches));
-    this.cpu.writeMemoryBytes(0xe00014, Uint8Array.of((~this.hardware.buttons) & 255));
+    const cpu = this.cpu.cpu;
+    if (!cpu) return;
+    const switches = this.hardware.switches & 255, buttons = (~this.hardware.buttons) & 255;
+    if (cpu.journal) {   // inside a poke: journal the writes so rewind restores them
+      this.cpu.writeMemoryBytes(0xe00012, Uint8Array.of(switches));
+      this.cpu.writeMemoryBytes(0xe00014, Uint8Array.of(buttons));
+    } else { cpu.memory[0xe00012] = switches; cpu.memory[0xe00014] = buttons; }
   }
 
   syncHardwareOutputs() {
     if (!this.cpu) return;
-    this.hardware.leds = this.memory(0xe00010, 1)[0];
-    const bytes = this.memory(0xe00000, 16);
-    this.hardware.segments = Array.from({ length: 8 }, (_, i) => bytes[i * 2]);
+    const mem = this.cpu.cpu?.memory;
+    if (!mem) return;
+    this.hardware.leds = mem[0xe00010];
+    // Replace (never mutate) the array, and only when a digit changed.
+    const seg = this.hardware.segments;
+    for (let i = 0; i < 8; i++) if (seg[i] !== mem[0xe00000 + i * 2]) {
+      this.hardware.segments = Array.from({ length: 8 }, (_, j) => mem[0xe00000 + j * 2]);
+      break;
+    }
   }
 
   step() {
@@ -126,7 +137,6 @@ export class Machine {
   }
   undo() { return this.cpu?.canUndo() ? this.cpu.undo() : null; }
   next() { return this.cpu?.getNextInstruction() ?? null; }
-  currentLocation() { return this.cpu?.getCurrentLocation() ?? null; }
   status() { return this.cpu?.getStatus() ?? Status.Terminated; }
   stack() { return this.cpu?.getCallStack() ?? []; }
   termination() { return this.cpu?.getTermination() ?? null; }

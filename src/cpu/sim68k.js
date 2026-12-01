@@ -83,7 +83,7 @@ export class Sim68K {
     this.maps = {};
     this.messages = [];
     this.journal = null;
-    this.hooks = { trap15: null, call: null, ret: null, halted: null };
+    this.hooks = { trap15: null, call: null, ret: null };
     this.vars = { result: 0, global_temp: 0 };
   }
 
@@ -434,7 +434,6 @@ export class Sim68K {
   // ---- the instruction cycle (RUN.CPP exec_inst) ------------------------------------------
   exec_inst() {
     if (this.exec_result === ADDR_ERROR || this.exec_result === BUS_ERROR) this.errflg = true;
-    const before = this.PC;
     this.exec_result = this.mem_req(this.PC, WORD_MASK);
     if (!this.exec_result) { this.inst = this.mr & 0xffff; this.PC = (this.PC + 2) | 0; }
     if (!this.exec_result) {
@@ -451,11 +450,12 @@ export class Sim68K {
         if (i === finish) this.exec_result = BAD_INST;
       }
     }
-    void before;
     if (this.errflg) { this.halt = true; this.message('Address or Bus error during exception processing. Execution halted'); }
   }
   afterInstruction() {
-    const r = this.exec_result, at = hx(this.OLD_PC);
+    const r = this.exec_result;
+    if (r === SUCCESS && !(this.exceptions || (this.SR & tbit))) return;
+    const at = hx(this.OLD_PC);
     if (this.exceptions) {
       this.OLD_PC = this.PC;
       switch (r) {

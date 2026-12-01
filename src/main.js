@@ -39,6 +39,7 @@ if (!Object.keys(project.files).length) project.files['HELLO.X68'] = DEMO;
 let activeFile = project.files[saved.activeFile] !== undefined ? saved.activeFile : Object.keys(project.files)[0];
 let tab = 'editor', simView = 'source', buildOpen = true, dirty = false;
 let machine = new Machine(), assembled = false, diagnostics = [], simulationDiagnostics = [], binaryAssembly = null, breakpoints = new Set(saved.breakpoints ?? []);
+let traceLength = 0;   // rows the trace shows: at most 3000, and rewinding shrinks it like the old shift()-based list
 let runTimer = 0, running = false, runMode = 'run', runBudget = 0, traceEntries = [], executed = 0, consoleText = '', pendingRead = false;
 const hostHistory = new Map();
 let memAddress = 0, memoryLive = true, memoryRows = 24, memoryModified = new Set(), stackOffset = 0;
@@ -178,7 +179,7 @@ function hardwareMarkup(){
 let hardware={switches:Array(8).fill(0),buttons:Array(8).fill(0),leds:Array(8).fill(0),ledMask:0,seven:Array(8).fill(0),sevenValue:0};
 function outputMarkup(){return `<div class="subview-head"><div><b>OUTPUT WINDOW</b><span>Character output and graphics from TRAP #15 tasks.</span></div><div><button data-action="clear-console">Clear text</button><button data-action="clear-graphics">Clear graphics</button></div></div><div class="output-window-layout"><div class="output-screen"><pre>${escapeHtml(consoleText)}</pre></div><canvas id="graphics-canvas" width="${graphics.canvas.width}" height="${graphics.canvas.height}" aria-label="68000 graphics output"></canvas></div>`;}
 function traceMarkup(){
-  const rows=traceEntries.slice().reverse().map((t,i)=>`<tr class="trace-row"><td>${executed-i}</td><td>${hex(t.pc,6)}</td><td>${hex(t.address,6)}</td><td><code>${escapeHtml(t.source)}</code></td></tr>`).join('');
+  const rows=(traceLength?traceEntries.slice(-traceLength):[]).reverse().map((t,i)=>`<tr class="trace-row"><td>${executed-i}</td><td>${hex(t.pc,6)}</td><td>${hex(t.address,6)}</td><td><code>${escapeHtml(t.source)}</code></td></tr>`).join('');
   return `<div class="subview-head"><div><b>EXECUTION TRACE</b><span>Recent instructions, newest first.</span></div><button data-action="clear-trace">Clear trace</button></div>${rows?`<table class="table table-striped table-sm trace-table"><thead><tr><th>STEP</th><th>PC</th><th>ADDRESS</th><th>SOURCE</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="tree-empty trace-empty">Step or run a program to create an execution trace.</div>'}`;
 }
 function symbolsMarkup(){
@@ -301,7 +302,7 @@ if(t.id==='bin-srecord'){bin.text=t.value;}}
 function onKeyDown(e){if(e.key==='Enter'&&e.target.id==='memory-address-input'){e.preventDefault();doAction('mem-go');return;}if(e.key==='Enter'&&e.target.id==='bin-goto'){e.preventDefault();doAction('bin-goto');return;}if(e.key==='Escape')document.body.classList.remove('output-expanded');if(!simulatorShortcuts&&tab==='simulator')return;if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();command('Save');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='o'){e.preventDefault();command('Open files…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();command('Find…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='h'){e.preventDefault();command('Replace…');}else if(e.key==='F9'){e.preventDefault();assemble();}else if(e.key==='F5'){e.preventDefault();runProgram();}else if(e.key==='F10'){e.preventDefault();stepOver();}else if(e.key==='F11'){e.preventDefault();stepInto();}else if(e.target.id==='source-editor'&&e.key==='Tab'){e.preventDefault();document.execCommand('insertText',false,' '.repeat(prefs.tabSize));}}
 function closeMenus(){document.querySelectorAll('.menu-toggle.show').forEach(toggle=>Dropdown.getInstance(toggle)?.hide());}
 function command(name){switch(name){case 'New source':newSource();break;case 'Open files…':$('#file-input').click();break;case 'Open project…':$('#project-input').click();break;case 'Save':saveCurrent();break;case 'Save as…':saveAs();break;case 'Export project…':downloadProject();break;case 'Print source':window.print();break;case 'Close file':closeFile();break;case 'Undo':$('#source-editor')?.focus();document.execCommand('undo');break;case 'Redo':$('#source-editor')?.focus();document.execCommand('redo');break;case 'Find…':showFind(false);break;case 'Find next':findNext();break;case 'Replace…':showFind(true);break;case 'Comment selection':commentSelection(true);break;case 'Uncomment selection':commentSelection(false);break;case 'Select all':$('#source-editor')?.select();break;case 'Assemble':assemble();tab='editor';render();break;case 'Run program':runProgram();tab='simulator';render();break;case 'New source':newSource();break;case 'Add include file…':$('#file-input').click();break;case 'Add binary data…':$('#data-input').click();break;case 'Memory':showSimView('memory');break;case 'Stack':showSimView('stack');break;case 'Breakpoints':showSimView('breakpoints');break;case 'Hardware':showSimView('hardware');break;case 'Output window':showSimView('output');break;case 'Trace log':showSimView('trace');break;case 'Symbol table':showSimView('symbols');break;case 'Listing':showSimView('source');break;case 'Assembler options…':showAssemblerOptions();break;case 'Editor options…':showEditorOptions();break;case 'Simulator options…':showSimulatorOptions();break;case 'Enable exceptions':prefs.exceptionVectors=!prefs.exceptionVectors;invalidateAssembly();persist();render();showToast(`Exceptions ${prefs.exceptionVectors?'enabled':'disabled'}. Reassemble to apply.`);break;case '68020 assembly':prefs.bitFields=!prefs.bitFields;invalidateAssembly();persist();render();showToast(`68020 assembly ${prefs.bitFields?'enabled':'disabled'}`);break;case 'Quick reference':showHelp('quick');break;case 'Instruction set':showHelp('instructions');break;case 'About easier68k':showHelp('about');break;default:if(name.startsWith('Toggle ')){artifactType=name.slice(7).toLowerCase().replaceAll('-','');buildOpen=true;drawDockArtifact();drawBuild();}}}
-function doAction(action,e){switch(action){case 'console-font-smaller':case 'console-font-larger':prefs.consoleFontSize+=action==='console-font-larger'?1:-1;applyConsoleFont();persist();break;case 'copy-program':copyText(project.files[activeFile]??'','Program copied.');break;case 'paste-cursor':pasteAtCursor();break;case 'toggle-sidebar':prefs.sidebarVisible=!prefs.sidebarVisible;persist();render();break;case 'download-artifact':if(artifactType==='srecord'&&binaryAssembly)download(`${activeFile.replace(/\.X68$/i,'')}.S68`,binaryAssembly.srec,'text/plain');else if(artifactType==='listing')download(`${activeFile.replace(/\.X68$/i,'')}.L68`,artifactText('listing'),'text/plain');else download(`${activeFile.replace(/\.X68$/i,'')}.SYM`,artifactText('symbols'),'text/plain');break;case 'toggle-build':buildOpen=!buildOpen;drawBuild();break;case 'run':running?pauseProgram():runProgram();break;case 'run-to':runToCursor();break;case 'step-over':stepOver();break;case 'step-into':stepInto();break;case 'undo':undoStep();break;case 'reload':restartProgram();break;case 'clear-console':consoleText='';textCursor=[0,0];drawSimulator();break;case 'download-log':download('sim68k.log',consoleText,'text/plain');break;case 'clear-trace':traceEntries=[];render();break;case 'clear-graphics':graphics.clear();render();break;case 'mem-go':memAddress=parseAddr($('#memory-address-input').value)&0xffffff;render();break;case 'mem-back':memAddress=Math.max(0,memAddress-16);render();break;case 'mem-forward':memAddress=Math.min(0xfffff0,memAddress+16);render();break;case 'mem-pageback':memAddress=Math.max(0,memAddress-memoryRows*16);render();break;case 'mem-pageforward':memAddress=Math.min(0xfffff0,memAddress+memoryRows*16);render();break;case 'mem-fill':fillMemory();break;case 'mem-copy':copyMemory();break;case 'mem-save':saveMemory();break;case 'stack-up':stackOffset-=24;render();break;case 'stack-down':stackOffset+=24;render();break;case 'stack-home':stackOffset=0;render();break;case 'clear-breakpoints':breakpoints.clear();persist();render();break;case 'reset-hardware':if(machine.status()===Status.Interrupt)return;hardware={switches:Array(8).fill(0),buttons:Array(8).fill(0),leds:Array(8).fill(0),ledMask:0,seven:Array(8).fill(0),sevenValue:0};syncHardwareInputs();if(machine.cpu)machine.writeMemory(0xe00000,new Uint8Array(17));machine.syncHardwareOutputs();syncHardwareView();render();break;case 'set-leds':setLedMask(parseAddr($('#led-mask').value));break;case 'set-seven':setSeven(parseAddr($('#seven-value').value));break;case 'copy-symbols':copyText(artifactText('symbols'),'Symbol table copied');break;case 'bin-new':newBinary();break;case 'bin-open':$('#bin-file-input').click();break;case 'bin-load-srec':loadSrecText();break;case 'bin-save-srec':saveSrec();break;case 'bin-goto':binOffset=Math.max(0,parseAddr($('#bin-goto').value)-bin.base)&~15;render();break;case 'bin-back':binOffset=Math.max(0,binOffset-16);render();break;case 'bin-next':binOffset=Math.min(Math.max(0,bin.bytes.length-1)&~15,binOffset+16);render();break;case 'bin-fill':fillBinRange();break;case 'bin-copy':copyBin();break;case 'bin-export-bin':exportBin();break;case 'bin-export-split':exportSplit();break;case 'close-dialog':$('#dialog').close();break;}}
+function doAction(action,e){switch(action){case 'console-font-smaller':case 'console-font-larger':prefs.consoleFontSize+=action==='console-font-larger'?1:-1;applyConsoleFont();persist();break;case 'copy-program':copyText(project.files[activeFile]??'','Program copied.');break;case 'paste-cursor':pasteAtCursor();break;case 'toggle-sidebar':prefs.sidebarVisible=!prefs.sidebarVisible;persist();render();break;case 'download-artifact':if(artifactType==='srecord'&&binaryAssembly)download(`${activeFile.replace(/\.X68$/i,'')}.S68`,binaryAssembly.srec,'text/plain');else if(artifactType==='listing')download(`${activeFile.replace(/\.X68$/i,'')}.L68`,artifactText('listing'),'text/plain');else download(`${activeFile.replace(/\.X68$/i,'')}.SYM`,artifactText('symbols'),'text/plain');break;case 'toggle-build':buildOpen=!buildOpen;drawBuild();break;case 'run':running?pauseProgram():runProgram();break;case 'run-to':runToCursor();break;case 'step-over':stepOver();break;case 'step-into':stepInto();break;case 'undo':undoStep();break;case 'reload':restartProgram();break;case 'clear-console':consoleText='';textCursor=[0,0];drawSimulator();break;case 'download-log':download('sim68k.log',consoleText,'text/plain');break;case 'clear-trace':traceEntries=[];traceLength=0;render();break;case 'clear-graphics':graphics.clear();render();break;case 'mem-go':memAddress=parseAddr($('#memory-address-input').value)&0xffffff;render();break;case 'mem-back':memAddress=Math.max(0,memAddress-16);render();break;case 'mem-forward':memAddress=Math.min(0xfffff0,memAddress+16);render();break;case 'mem-pageback':memAddress=Math.max(0,memAddress-memoryRows*16);render();break;case 'mem-pageforward':memAddress=Math.min(0xfffff0,memAddress+memoryRows*16);render();break;case 'mem-fill':fillMemory();break;case 'mem-copy':copyMemory();break;case 'mem-save':saveMemory();break;case 'stack-up':stackOffset-=24;render();break;case 'stack-down':stackOffset+=24;render();break;case 'stack-home':stackOffset=0;render();break;case 'clear-breakpoints':breakpoints.clear();persist();render();break;case 'reset-hardware':if(machine.status()===Status.Interrupt)return;hardware={switches:Array(8).fill(0),buttons:Array(8).fill(0),leds:Array(8).fill(0),ledMask:0,seven:Array(8).fill(0),sevenValue:0};syncHardwareInputs();if(machine.cpu)machine.writeMemory(0xe00000,new Uint8Array(17));machine.syncHardwareOutputs();syncHardwareView();render();break;case 'set-leds':setLedMask(parseAddr($('#led-mask').value));break;case 'set-seven':setSeven(parseAddr($('#seven-value').value));break;case 'copy-symbols':copyText(artifactText('symbols'),'Symbol table copied');break;case 'bin-new':newBinary();break;case 'bin-open':$('#bin-file-input').click();break;case 'bin-load-srec':loadSrecText();break;case 'bin-save-srec':saveSrec();break;case 'bin-goto':binOffset=Math.max(0,parseAddr($('#bin-goto').value)-bin.base)&~15;render();break;case 'bin-back':binOffset=Math.max(0,binOffset-16);render();break;case 'bin-next':binOffset=Math.min(Math.max(0,bin.bytes.length-1)&~15,binOffset+16);render();break;case 'bin-fill':fillBinRange();break;case 'bin-copy':copyBin();break;case 'bin-export-bin':exportBin();break;case 'bin-export-split':exportSplit();break;case 'close-dialog':$('#dialog').close();break;}}
 function toggleBreakpoint(file,line){const key=`${file}:${line}`;breakpoints.has(key)?breakpoints.delete(key):breakpoints.add(key);persist();const count=document.querySelector('.sim-tabs [data-simview="breakpoints"] span');if(count)count.textContent=breakpoints.size;}
 function showSimView(view){tab='simulator';simView=view;render();}
 function confirmReplace(name,content){
@@ -359,7 +360,7 @@ async function assemble() {
   const version = buildVersion, entryFile = activeFile;
   const files = { ...project.files }, binaries = { ...project.binaries };
   const settings = { historySize: prefs.historySize, bitFields: !!prefs.bitFields, exceptions: !!prefs.exceptionVectors };
-  building = true; diagnostics = []; traceEntries = []; executed = 0; runBudget = 0; buildOpen = true;
+  building = true; diagnostics = []; traceEntries=[];traceLength=0; executed = 0; runBudget = 0; buildOpen = true;
   setStatus('Assembling source…'); drawBuild(); drawDockArtifact(); drawSimulator();
   try {
     const sourceBinaries = {};
@@ -403,38 +404,50 @@ const registers=document.querySelector('#cpu-registers');if(registers)enhanceBoo
 const content=document.querySelector('#sim-content');if(simView==='hardware'&&machine.cpu&&content?.querySelector('.hardware-layout'))drawHardware();else if(content&&!(simView==='memory'&&!memoryLive&&running)){content.innerHTML=simViewMarkup();enhanceBootstrap(content);if(simView==='source'&&tab==='simulator')content.querySelector('.pc-line')?.scrollIntoView({block:'nearest'});}const con=document.querySelector('#sim-console');if(con){con.textContent=consoleText||'Program output and simulator messages appear here.';con.scrollTop=con.scrollHeight;}const consolePane=document.querySelector('.sim-console'),form=document.querySelector('#terminal-form');if(pendingRead&&!form)consolePane?.insertAdjacentHTML('beforeend','<form id="terminal-form"><input id="terminal-input" placeholder="Type a response and press Enter…" autocomplete="off"><button>Send input</button></form>');else if(!pendingRead&&form)form.remove();if(pendingRead)enhanceBootstrap(consolePane);const input=document.querySelector('#terminal-input');if(input&&pendingRead){input.placeholder=machine.cpu?.getInputSettings().prompt?'Type a response and press Enter…':'';input.focus();}
 const canvas=document.querySelector('#graphics-canvas');if(canvas&&outputCanvas){const ctx=canvas.getContext('2d');ctx.drawImage(graphics.front,0,0,canvas.width,canvas.height);}
 }
-async function cpuStep() {
+// Runs one instruction. Returns the status directly, or a promise when a TRAP
+// task has to wait for the host (input, delays, files), so the run loop only
+// pays for an await when one is needed.
+function cpuStep() {
   const cpu = machine.cpu;
   if (!cpu) return Status.Terminated;
-  const inst = machine.next(), before = cpu.getPc(), generation = taskGeneration;
+  const inst = machine.next(), before = cpu.getPc();
   try {
-    let status = machine.step();
+    const status = machine.step();
     traceEntries.push({ pc: before, address: inst?.address ?? before, source: inst?.source ?? '(no source)' });
     executed++;
-    if (traceEntries.length > 3000) traceEntries.shift();
-    const interrupt = machine.pendingInterrupt();
-    if (status === Status.Interrupt && interrupt) {
-      const id=cpu.getUndoHistory(1)[0]?.id;
-      if(id!==undefined){hostHistory.set(id,captureHostState());while(hostHistory.size>prefs.historySize)hostHistory.delete(hostHistory.keys().next().value);}
-      if (!running || interrupt.type === 'Delay') drawSimulator();
-      const answer = await handleInterrupt(interrupt);
-      if (machine.cpu !== cpu || generation !== taskGeneration) return Status.Terminated;
-      if (answer) { machine.answer(answer); status = machine.status(); if(!running)drawSimulator(); }
-      else { resumeAfterInput = running; running = false; }
-    }
-    if (status === Status.TerminatedWithException) {
-      const reason = machine.termination();
-      appendConsole(`\n${typeof reason?.value === 'string' ? reason.value : 'Execution halted'}\n`);
-      running = false;
-    } else if (status === Status.Terminated) { appendConsole('\nProgram terminated.\n'); running = false; }
-    else if (status === Status.Paused) { appendConsole('\nSIMHALT: program paused.\n'); running = false; }
-    syncHardwareView();
-    return status;
-  } catch (err) {
+    if (traceLength < 3000) traceLength++;
+    if (traceEntries.length > 4000) traceEntries.splice(0, traceEntries.length - 3000);
+    if (status === Status.Interrupt && machine.pendingInterrupt()) return finishInterruptStep(cpu, before, status);
+    return afterStep(status);
+  } catch (err) { return stepFailed(cpu, before, taskGeneration, err); }
+}
+function afterStep(status) {
+  if (status === Status.TerminatedWithException) {
+    const reason = machine.termination();
+    appendConsole(`\n${typeof reason?.value === 'string' ? reason.value : 'Execution halted'}\n`);
+    running = false;
+  } else if (status === Status.Terminated) { appendConsole('\nProgram terminated.\n'); running = false; }
+  else if (status === Status.Paused) { appendConsole('\nSIMHALT: program paused.\n'); running = false; }
+  syncHardwareView();
+  return status;
+}
+function stepFailed(cpu, before, generation, err) {
+  if (machine.cpu !== cpu || generation !== taskGeneration) return Status.Terminated;
+  appendConsole(`\nRuntime error at ${fmtAddr(before)}: ${err.type || err.message || err}\n`);
+  running = false; return Status.TerminatedWithException;
+}
+async function finishInterruptStep(cpu, before, status) {
+  const generation = taskGeneration, interrupt = machine.pendingInterrupt();
+  try {
+    const id=cpu.getUndoHistory(1)[0]?.id;
+    if(id!==undefined){hostHistory.set(id,captureHostState());while(hostHistory.size>prefs.historySize)hostHistory.delete(hostHistory.keys().next().value);}
+    if (!running || interrupt.type === 'Delay') drawSimulator();
+    const answer = await handleInterrupt(interrupt);
     if (machine.cpu !== cpu || generation !== taskGeneration) return Status.Terminated;
-    appendConsole(`\nRuntime error at ${fmtAddr(before)}: ${err.type || err.message || err}\n`);
-    running = false; return Status.TerminatedWithException;
-  }
+    if (answer) { machine.answer(answer); status = machine.status(); if(!running)drawSimulator(); }
+    else { resumeAfterInput = running; running = false; }
+    return afterStep(status);
+  } catch (err) { return stepFailed(cpu, before, generation, err); }
 }
 function breakAtCurrent() { if(!breakpoints.size&&!tempBreakpoint)return false;const loc=machine.next()?.location;return !!loc&&(breakpoints.has(`${loc.file}:${loc.line}`)||tempBreakpoint===`${loc.file}:${loc.line}`); }
 let pausedBreakpoint = null;
@@ -456,14 +469,15 @@ async function runChunk(version) {
   if (!running || version !== executionVersion) return;
   if (runMode === 'trace') markBaseline();
   const limit = runMode === 'trace' ? 1 : Infinity, deadline = performance.now() + 12;
-  for (let i = 0; i < limit && running && version === executionVersion && (i === 0 || performance.now() < deadline); i++) {
+  for (let i = 0; i < limit && running && version === executionVersion && (i & 255 || i === 0 || performance.now() < deadline); i++) {
     if (breakAtCurrent() && !skipBreakpointOnce) {
       const loc = machine.next().location;
       running = false; pausedBreakpoint = `${loc.file}:${loc.line}`;
       appendConsole(`\nBreakpoint at ${loc.file}:${loc.line + 1}\n`); break;
     }
     skipBreakpointOnce = false;
-    const status = await cpuStep();
+    let status = cpuStep();
+    if (status instanceof Promise) status = await status;
     if (version !== executionVersion) return;
     runBudget++;
     if (status !== Status.Running) { running = false; break; }
@@ -516,7 +530,7 @@ function undoStep() {
   if (!machine.cpu?.canUndo()) return;
   taskGeneration++;pendingRead=false;resumeAfterInput=false;pausedBreakpoint=null;
   pauseProgram();
-  try { const step=machine.cpu.getUndoHistory(1)[0];markBaseline();machine.undo();if(step?.kind==='instruction'){traceEntries.pop();executed--;}const host=hostHistory.get(step?.id);if(host){restoreHostState(host);hostHistory.delete(step.id);}machine.syncHardwareOutputs(); syncHardwareView(); render(); setStatus('Last step undone'); }
+  try { const step=machine.cpu.getUndoHistory(1)[0];markBaseline();machine.undo();if(step?.kind==='instruction'){traceEntries.pop();if(traceLength>0)traceLength--;executed--;}const host=hostHistory.get(step?.id);if(host){restoreHostState(host);hostHistory.delete(step.id);}machine.syncHardwareOutputs(); syncHardwareView(); render(); setStatus('Last step undone'); }
   catch (err) { showToast(err.message || String(err)); }
 }
 function resetRuntime() {
@@ -530,7 +544,7 @@ function resetRuntime() {
 function restartProgram() {
   pauseProgram();
   if (!machine.program) { assemble(); return; }
-  taskGeneration++;machine.restart(); traceEntries = []; executed = 0; consoleText = 'Program reloaded.\n'; resetRuntime();
+  taskGeneration++;machine.restart(); traceEntries=[];traceLength=0; executed = 0; consoleText = 'Program reloaded.\n'; resetRuntime();
   drawSimulator(); setStatus('Program reloaded');
 }
 function sendTerminalInput() {
@@ -788,6 +802,8 @@ function drawHardware(){
   }
 }
 function syncHardwareView(){
+  const segs=machine.hardware.segments;
+  if(hardware.ledMask===machine.hardware.leds&&hardware.seven?.length===8&&segs.every((v,i)=>v===hardware.seven[i]))return;
   hardware.ledMask=machine.hardware.leds;
   hardware.leds=Array.from({length:8},(_,i)=>!!(hardware.ledMask&(1<<(7-i))));
   hardware.seven=[...machine.hardware.segments];
