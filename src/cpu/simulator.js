@@ -71,7 +71,6 @@ export class Program {
     this.addresses = assembly.instructions.map(i => i.address);
   }
   getEntryPoint() { return this.assembly.entry; }
-  getEndAddress() { return this.endAddress; }
   getInstructionCount() { return this.assembly.instructions.length; }
   getInstructionAddresses() { return [...this.addresses]; }
   getSymbols() { return this.assembly.symbols; }
@@ -80,7 +79,24 @@ export class Program {
   dispose() {}
 }
 
-const SCALARS = ['PC', 'SR', 'OLD_PC', 'cycles', 'exec_result', 'errflg', 'source', 'dest', 'result', 'EV1', 'EV2', 'stopInstruction', 'irq', 'trace_bit', 'simhalted', 'halt'];
+// CPU state a step saves for undo. Copied field by field (not with a key loop) so
+// every snapshot shares one object shape; this keeps stepping fast.
+class CpuState {
+  constructor(c) {
+    this.D = c.D.slice(); this.A = c.A.slice();
+    this.result_v = c.vars.result; this.global_temp = c.vars.global_temp;
+    this.PC = c.PC; this.SR = c.SR; this.OLD_PC = c.OLD_PC; this.cycles = c.cycles; this.exec_result = c.exec_result;
+    this.errflg = c.errflg; this.source = c.source; this.dest = c.dest; this.result = c.result; this.EV1 = c.EV1; this.EV2 = c.EV2;
+    this.stopInstruction = c.stopInstruction; this.irq = c.irq; this.trace_bit = c.trace_bit; this.simhalted = c.simhalted; this.halt = c.halt;
+  }
+  restore(c) {
+    c.D.set(this.D); c.A.set(this.A);
+    c.vars.result = this.result_v; c.vars.global_temp = this.global_temp;
+    c.PC = this.PC; c.SR = this.SR; c.OLD_PC = this.OLD_PC; c.cycles = this.cycles; c.exec_result = this.exec_result;
+    c.errflg = this.errflg; c.source = this.source; c.dest = this.dest; c.result = this.result; c.EV1 = this.EV1; c.EV2 = this.EV2;
+    c.stopInstruction = this.stopInstruction; c.irq = this.irq; c.trace_bit = this.trace_bit; c.simhalted = this.simhalted; c.halt = this.halt;
+  }
+}
 
 export class Interpreter {
   constructor(program, options = {}) {
@@ -123,12 +139,10 @@ export class Interpreter {
   }
 
   snapshot(kind) {
-    const c = this.cpu, s = { id: this.nextId++, kind, D: Int32Array.from(c.D), A: Int32Array.from(c.A), vars: { ...c.vars }, writes: [],
+    const c = this.cpu, cpu = new CpuState(c);
+    return { id: this.nextId++, kind, cpu, D: cpu.D, A: cpu.A, writes: [], pc: c.PC >>> 0,
       status: this.status, termination: this.termination, stackTop: this.stackTop, callStack: this.callStack,
-      inputSettings: { ...this.inputSettings }, interrupt: this.interrupt, messages: c.messages.length };
-    for (const k of SCALARS) s[k] = c[k];
-    s.pc = c.PC >>> 0;
-    return s;
+      inputSettings: this.inputSettings, interrupt: this.interrupt, messages: c.messages.length };
   }
   record(step) { if (this.keepHistory) this.history.push(step); }
 
@@ -163,7 +177,6 @@ export class Interpreter {
     return true;
   }
 
-  stepGetStatus() { return this.step(); }
 
   canUndo() { return this.history.length > 0; }
   getUndoHistory(amount) { return this.history.newest(amount).map(s => ({ id: s.id, kind: s.kind, pc: s.pc, location: this.program.instructionAt(s.pc)?.location ?? null, mutations: [], writes: [] })); }
@@ -172,8 +185,7 @@ export class Interpreter {
     if (!step) throw new Error('Nothing to undo');
     const c = this.cpu, mem = c.memory, w = step.writes;
     for (let i = w.length - 2; i >= 0; i -= 2) mem[w[i]] = w[i + 1];
-    c.D.set(step.D); c.A.set(step.A); c.vars = { ...step.vars };
-    for (const k of SCALARS) c[k] = step[k];
+    step.cpu.restore(c);
     c.messages.length = step.messages;
     this.status = step.status; this.termination = step.termination; this.stackTop = step.stackTop;
     this.callStack = step.callStack; this.inputSettings = step.inputSettings; this.interrupt = step.interrupt;
@@ -214,7 +226,6 @@ export class Interpreter {
     const { arr, i } = this.regRef(register), m = size === 1 ? 0xFF : size === 2 ? 0xFFFF : 0xFFFFFFFF;
     arr[i] = size === 4 ? value | 0 : ((arr[i] & ~m) | (value & m)) | 0;
   }
-  getRegisterValue(register) { const { arr, i } = this.regRef(register); return arr[i] >>> 0; }
 
   getCpuSnapshot() { const values = this.registers(), sr = this.cpu.SR & 0xFFFF; return { getRegistersValues: () => values, getSr: () => sr }; }
   getPc() { return this.cpu.PC >>> 0; }
@@ -225,14 +236,12 @@ export class Interpreter {
   getCycles() { return this.cpu.cycles; }
   getStackTop() { return this.stackTop; }
   getStatus() { return this.status; }
-  hasTerminated() { return this.status === St.Terminated || this.status === St.TerminatedWithException; }
   getTermination() { return this.termination; }
   getCallStack() { return this.callStack; }
   getInputSettings() { return { ...this.inputSettings }; }
   getCurrentInterrupt() { return this.status === St.Interrupt ? this.interrupt : null; }
   getInstructionAt(address) { return this.program.instructionAt(address); }
   getNextInstruction() { return this.program.instructionAt(this.cpu.PC); }
-  getCurrentLocation() { return this.program.instructionAt(this.cpu.PC)?.location ?? null; }
 
   // ---- TRAP #15 -----------------------------------------------------------------------
   readString(address, limit) {

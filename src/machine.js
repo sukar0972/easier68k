@@ -107,15 +107,19 @@ export class Machine {
 
   syncHardwareInputs() {
     if (!this.cpu) return;
-    this.cpu.writeMemoryBytes(0xe00012, Uint8Array.of(this.hardware.switches));
-    this.cpu.writeMemoryBytes(0xe00014, Uint8Array.of((~this.hardware.buttons) & 255));
+    const mem = this.cpu.cpu?.memory;
+    if (!mem) return;
+    mem[0xe00012] = this.hardware.switches & 255;   // host inputs: not journaled, like before (written outside a poke)
+    mem[0xe00014] = (~this.hardware.buttons) & 255;
   }
 
   syncHardwareOutputs() {
     if (!this.cpu) return;
-    this.hardware.leds = this.memory(0xe00010, 1)[0];
-    const bytes = this.memory(0xe00000, 16);
-    this.hardware.segments = Array.from({ length: 8 }, (_, i) => bytes[i * 2]);
+    const mem = this.cpu.cpu?.memory;
+    if (!mem) return;
+    this.hardware.leds = mem[0xe00010];
+    const seg = this.hardware.segments;
+    for (let i = 0; i < 8; i++) seg[i] = mem[0xe00000 + i * 2];
   }
 
   step() {
@@ -126,7 +130,6 @@ export class Machine {
   }
   undo() { return this.cpu?.canUndo() ? this.cpu.undo() : null; }
   next() { return this.cpu?.getNextInstruction() ?? null; }
-  currentLocation() { return this.cpu?.getCurrentLocation() ?? null; }
   status() { return this.cpu?.getStatus() ?? Status.Terminated; }
   stack() { return this.cpu?.getCallStack() ?? []; }
   termination() { return this.cpu?.getTermination() ?? null; }

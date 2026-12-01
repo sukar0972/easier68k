@@ -178,7 +178,7 @@ function hardwareMarkup(){
 let hardware={switches:Array(8).fill(0),buttons:Array(8).fill(0),leds:Array(8).fill(0),ledMask:0,seven:Array(8).fill(0),sevenValue:0};
 function outputMarkup(){return `<div class="subview-head"><div><b>OUTPUT WINDOW</b><span>Character output and graphics from TRAP #15 tasks.</span></div><div><button data-action="clear-console">Clear text</button><button data-action="clear-graphics">Clear graphics</button></div></div><div class="output-window-layout"><div class="output-screen"><pre>${escapeHtml(consoleText)}</pre></div><canvas id="graphics-canvas" width="${graphics.canvas.width}" height="${graphics.canvas.height}" aria-label="68000 graphics output"></canvas></div>`;}
 function traceMarkup(){
-  const rows=traceEntries.slice().reverse().map((t,i)=>`<tr class="trace-row"><td>${executed-i}</td><td>${hex(t.pc,6)}</td><td>${hex(t.address,6)}</td><td><code>${escapeHtml(t.source)}</code></td></tr>`).join('');
+  const rows=traceEntries.slice(-3000).reverse().map((t,i)=>`<tr class="trace-row"><td>${executed-i}</td><td>${hex(t.pc,6)}</td><td>${hex(t.address,6)}</td><td><code>${escapeHtml(t.source)}</code></td></tr>`).join('');
   return `<div class="subview-head"><div><b>EXECUTION TRACE</b><span>Recent instructions, newest first.</span></div><button data-action="clear-trace">Clear trace</button></div>${rows?`<table class="table table-striped table-sm trace-table"><thead><tr><th>STEP</th><th>PC</th><th>ADDRESS</th><th>SOURCE</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="tree-empty trace-empty">Step or run a program to create an execution trace.</div>'}`;
 }
 function symbolsMarkup(){
@@ -403,38 +403,49 @@ const registers=document.querySelector('#cpu-registers');if(registers)enhanceBoo
 const content=document.querySelector('#sim-content');if(simView==='hardware'&&machine.cpu&&content?.querySelector('.hardware-layout'))drawHardware();else if(content&&!(simView==='memory'&&!memoryLive&&running)){content.innerHTML=simViewMarkup();enhanceBootstrap(content);if(simView==='source'&&tab==='simulator')content.querySelector('.pc-line')?.scrollIntoView({block:'nearest'});}const con=document.querySelector('#sim-console');if(con){con.textContent=consoleText||'Program output and simulator messages appear here.';con.scrollTop=con.scrollHeight;}const consolePane=document.querySelector('.sim-console'),form=document.querySelector('#terminal-form');if(pendingRead&&!form)consolePane?.insertAdjacentHTML('beforeend','<form id="terminal-form"><input id="terminal-input" placeholder="Type a response and press Enter…" autocomplete="off"><button>Send input</button></form>');else if(!pendingRead&&form)form.remove();if(pendingRead)enhanceBootstrap(consolePane);const input=document.querySelector('#terminal-input');if(input&&pendingRead){input.placeholder=machine.cpu?.getInputSettings().prompt?'Type a response and press Enter…':'';input.focus();}
 const canvas=document.querySelector('#graphics-canvas');if(canvas&&outputCanvas){const ctx=canvas.getContext('2d');ctx.drawImage(graphics.front,0,0,canvas.width,canvas.height);}
 }
-async function cpuStep() {
+// Runs one instruction. Returns the status directly, or a promise when a TRAP
+// task has to wait for the host (input, delays, files), so the run loop only
+// pays for an await when one is needed.
+function cpuStep() {
   const cpu = machine.cpu;
   if (!cpu) return Status.Terminated;
-  const inst = machine.next(), before = cpu.getPc(), generation = taskGeneration;
+  const inst = machine.next(), before = cpu.getPc();
   try {
-    let status = machine.step();
+    const status = machine.step();
     traceEntries.push({ pc: before, address: inst?.address ?? before, source: inst?.source ?? '(no source)' });
     executed++;
-    if (traceEntries.length > 3000) traceEntries.shift();
-    const interrupt = machine.pendingInterrupt();
-    if (status === Status.Interrupt && interrupt) {
-      const id=cpu.getUndoHistory(1)[0]?.id;
-      if(id!==undefined){hostHistory.set(id,captureHostState());while(hostHistory.size>prefs.historySize)hostHistory.delete(hostHistory.keys().next().value);}
-      if (!running || interrupt.type === 'Delay') drawSimulator();
-      const answer = await handleInterrupt(interrupt);
-      if (machine.cpu !== cpu || generation !== taskGeneration) return Status.Terminated;
-      if (answer) { machine.answer(answer); status = machine.status(); if(!running)drawSimulator(); }
-      else { resumeAfterInput = running; running = false; }
-    }
-    if (status === Status.TerminatedWithException) {
-      const reason = machine.termination();
-      appendConsole(`\n${typeof reason?.value === 'string' ? reason.value : 'Execution halted'}\n`);
-      running = false;
-    } else if (status === Status.Terminated) { appendConsole('\nProgram terminated.\n'); running = false; }
-    else if (status === Status.Paused) { appendConsole('\nSIMHALT: program paused.\n'); running = false; }
-    syncHardwareView();
-    return status;
-  } catch (err) {
+    if (traceEntries.length > 4000) traceEntries.splice(0, traceEntries.length - 3000);
+    if (status === Status.Interrupt && machine.pendingInterrupt()) return finishInterruptStep(cpu, before, status);
+    return afterStep(status);
+  } catch (err) { return stepFailed(cpu, before, taskGeneration, err); }
+}
+function afterStep(status) {
+  if (status === Status.TerminatedWithException) {
+    const reason = machine.termination();
+    appendConsole(`\n${typeof reason?.value === 'string' ? reason.value : 'Execution halted'}\n`);
+    running = false;
+  } else if (status === Status.Terminated) { appendConsole('\nProgram terminated.\n'); running = false; }
+  else if (status === Status.Paused) { appendConsole('\nSIMHALT: program paused.\n'); running = false; }
+  syncHardwareView();
+  return status;
+}
+function stepFailed(cpu, before, generation, err) {
+  if (machine.cpu !== cpu || generation !== taskGeneration) return Status.Terminated;
+  appendConsole(`\nRuntime error at ${fmtAddr(before)}: ${err.type || err.message || err}\n`);
+  running = false; return Status.TerminatedWithException;
+}
+async function finishInterruptStep(cpu, before, status) {
+  const generation = taskGeneration, interrupt = machine.pendingInterrupt();
+  try {
+    const id=cpu.getUndoHistory(1)[0]?.id;
+    if(id!==undefined){hostHistory.set(id,captureHostState());while(hostHistory.size>prefs.historySize)hostHistory.delete(hostHistory.keys().next().value);}
+    if (!running || interrupt.type === 'Delay') drawSimulator();
+    const answer = await handleInterrupt(interrupt);
     if (machine.cpu !== cpu || generation !== taskGeneration) return Status.Terminated;
-    appendConsole(`\nRuntime error at ${fmtAddr(before)}: ${err.type || err.message || err}\n`);
-    running = false; return Status.TerminatedWithException;
-  }
+    if (answer) { machine.answer(answer); status = machine.status(); if(!running)drawSimulator(); }
+    else { resumeAfterInput = running; running = false; }
+    return afterStep(status);
+  } catch (err) { return stepFailed(cpu, before, generation, err); }
 }
 function breakAtCurrent() { if(!breakpoints.size&&!tempBreakpoint)return false;const loc=machine.next()?.location;return !!loc&&(breakpoints.has(`${loc.file}:${loc.line}`)||tempBreakpoint===`${loc.file}:${loc.line}`); }
 let pausedBreakpoint = null;
@@ -456,14 +467,15 @@ async function runChunk(version) {
   if (!running || version !== executionVersion) return;
   if (runMode === 'trace') markBaseline();
   const limit = runMode === 'trace' ? 1 : Infinity, deadline = performance.now() + 12;
-  for (let i = 0; i < limit && running && version === executionVersion && (i === 0 || performance.now() < deadline); i++) {
+  for (let i = 0; i < limit && running && version === executionVersion && (i & 255 || i === 0 || performance.now() < deadline); i++) {
     if (breakAtCurrent() && !skipBreakpointOnce) {
       const loc = machine.next().location;
       running = false; pausedBreakpoint = `${loc.file}:${loc.line}`;
       appendConsole(`\nBreakpoint at ${loc.file}:${loc.line + 1}\n`); break;
     }
     skipBreakpointOnce = false;
-    const status = await cpuStep();
+    let status = cpuStep();
+    if (status instanceof Promise) status = await status;
     if (version !== executionVersion) return;
     runBudget++;
     if (status !== Status.Running) { running = false; break; }
@@ -788,6 +800,8 @@ function drawHardware(){
   }
 }
 function syncHardwareView(){
+  const segs=machine.hardware.segments;
+  if(hardware.ledMask===machine.hardware.leds&&hardware.seven?.length===8&&segs.every((v,i)=>v===hardware.seven[i]))return;
   hardware.ledMask=machine.hardware.leds;
   hardware.leds=Array.from({length:8},(_,i)=>!!(hardware.ledMask&(1<<(7-i))));
   hardware.seven=[...machine.hardware.segments];
