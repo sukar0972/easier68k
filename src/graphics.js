@@ -29,6 +29,9 @@ export class GraphicsScreen {
   constructor(makeCanvas = () => document.createElement('canvas')) {
     this.makeCanvas = makeCanvas;
     this.canvas = makeCanvas(); this.front = makeCanvas(); this.layer = makeCanvas();
+    this.reset();
+  }
+  reset() {
     this.mode = 4; this.buffered = false;
     this.resize(640, 480);
   }

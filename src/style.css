@@ -16,9 +16,9 @@ kbd{padding:1px 4px;color:#555;background:#f7f7f7;border:1px solid #ccc;border-r
 .appbar .dropdown-menu{top:100%;left:0;min-width:190px;margin:0;padding:5px 0;border-radius:0 0 4px 4px}
 .appbar .dropdown-menu .dropdown-item{padding:5px 15px;color:#333;font-size:13px;line-height:20px;white-space:nowrap}
 .appbar .dropdown-menu .dropdown-item:hover{color:#fff;background:#0088cc}
-.appbar .dropdown-menu .assembly-toggle{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.appbar .dropdown-menu .option-toggle{display:flex;align-items:center;justify-content:space-between;gap:14px}
 .toggle-state{min-width:32px;padding:0 5px;border:1px solid currentColor;border-radius:3px;text-align:center;font-size:11px;line-height:16px}
-.assembly-toggle[aria-pressed="true"] .toggle-state{color:#fff;background:#256347;border-color:#256347}
+.option-toggle[aria-pressed="true"] .toggle-state{color:#fff;background:#256347;border-color:#256347}
 .account-controls{display:flex;align-items:center;gap:4px}.account-controls:empty,#account-slot:empty{display:none}
 .bar-tools{display:flex;align-items:center;gap:9px;margin-left:auto;white-space:nowrap}
 .autosave{color:#777;font-size:11px}.autosave i,.status-light{display:inline-block;width:8px;height:8px;margin-right:5px;border-radius:50%;background:#62a750}

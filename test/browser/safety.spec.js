@@ -10,6 +10,27 @@ async function assemble(page, source) {
   await page.locator('[data-tab="simulator"]').click();
 }
 
+test('the instruction limit defaults to on and remembers when switched off', async ({ page }) => {
+  await page.goto('/app/');
+  const options = page.getByRole('link', { name: 'Options', exact: true });
+  const limit = page.getByRole('button', { name: '10 million instruction limit', exact: true });
+  await options.click();
+  await expect(limit).toHaveAttribute('aria-pressed', 'true');
+  await expect(limit).toContainText('On');
+  await limit.click();
+  await page.reload();
+  await options.click();
+  await expect(limit).toHaveAttribute('aria-pressed', 'false');
+  await expect(limit).toContainText('Off');
+
+  await assemble(page, ' ORG $1000\nSTART BRA START\n END START');
+  const run = page.locator('.run-button');
+  await run.click();
+  await expect(page.locator('#sim-status')).toHaveText('Running');
+  await run.click();
+  await expect(page.locator('#sim-status')).toHaveText('Paused');
+});
+
 test('declining a replace or delete keeps the source', async ({ page }) => {
   await page.goto('/app/');
   const original = await editor(page).inputValue();

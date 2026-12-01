@@ -152,8 +152,26 @@ START MOVEQ #80,D0
   await page.locator('[data-simview="output"]').click();
   await expect(page.locator('#graphics-canvas')).toHaveAttribute('width', '800');
   await expect(page.locator('#graphics-canvas')).toHaveAttribute('height', '600');
-  const pixel = await page.locator('#graphics-canvas').evaluate(canvas => [...canvas.getContext('2d').getImageData(1, 1, 1, 1).data]);
-  expect(pixel).toEqual([0, 0, 255, 255]);
+  const canvas = page.locator('#graphics-canvas');
+  const pixel = () => canvas.evaluate(element => [...element.getContext('2d').getImageData(1, 1, 1, 1).data]);
+  expect(await pixel()).toEqual([0, 0, 255, 255]);
+
+  await page.locator('[data-action="reload"]').click();
+  await expect(canvas).toHaveAttribute('width', '640');
+  expect(await pixel()).toEqual([0, 0, 0, 255]);
+  await page.locator('.run-button').click();
+  await expect(page.locator('#sim-status')).toHaveText('SIMHALT');
+  expect(await pixel()).toEqual([0, 0, 255, 255]);
+
+  await page.locator('[data-tab="editor"]').click();
+  await page.locator('#source-editor').fill(source);
+  await page.locator('.tab-actions [data-command="Assemble"]').click();
+  await expect(page.locator('#status-text')).toContainText('Assembled');
+  await page.locator('[data-tab="simulator"]').click();
+  await page.locator('[data-simview="output"]').click();
+  await expect(canvas).toHaveAttribute('width', '640');
+  await expect(canvas).toHaveAttribute('height', '480');
+  expect(await pixel()).toEqual([0, 0, 0, 255]);
 });
 
 test('pause and reload cancel continuation after asynchronous tasks', async ({ page }) => {
