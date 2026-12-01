@@ -142,7 +142,7 @@ export class Interpreter {
     const c = this.cpu, cpu = new CpuState(c);
     return { id: this.nextId++, kind, cpu, D: cpu.D, A: cpu.A, writes: [], pc: c.PC >>> 0,
       status: this.status, termination: this.termination, stackTop: this.stackTop, callStack: this.callStack,
-      inputSettings: this.inputSettings, interrupt: this.interrupt, messages: c.messages.length };
+      inputSettings: { ...this.inputSettings }, interrupt: this.interrupt, messages: c.messages.length };
   }
   record(step) { if (this.keepHistory) this.history.push(step); }
 

@@ -121,8 +121,12 @@ export class Machine {
     const mem = this.cpu.cpu?.memory;
     if (!mem) return;
     this.hardware.leds = mem[0xe00010];
+    // Replace (never mutate) the array, and only when a digit changed.
     const seg = this.hardware.segments;
-    for (let i = 0; i < 8; i++) seg[i] = mem[0xe00000 + i * 2];
+    for (let i = 0; i < 8; i++) if (seg[i] !== mem[0xe00000 + i * 2]) {
+      this.hardware.segments = Array.from({ length: 8 }, (_, j) => mem[0xe00000 + j * 2]);
+      break;
+    }
   }
 
   step() {
