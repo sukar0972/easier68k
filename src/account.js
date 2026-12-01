@@ -62,6 +62,12 @@ export async function initializeAccountControls(openCloudFiles) {
     }
     clerk.addListener(update);
     update();
+    const url = new URL(location.href);
+    if (url.searchParams.has('sign-in')) {
+      url.searchParams.delete('sign-in');
+      history.replaceState(history.state, '', url);
+      if (!clerk.user) clerk.openSignIn();
+    }
   } catch (error) {
     console.warn('Unable to start Clerk sign-in', error);
     controls.textContent = 'Sign-in unavailable';
