@@ -19,6 +19,10 @@ function loadClerkUi(key) {
   });
 }
 
+export function getSessionId() {
+  return clerkClient?.session?.id;
+}
+
 export async function getSessionToken() {
   return clerkClient?.session?.getToken();
 }

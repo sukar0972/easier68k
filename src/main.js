@@ -13,8 +13,8 @@ import folderIcon from 'heroicons/24/outline/folder.svg?raw';
 import upIcon from 'heroicons/24/outline/arrow-up.svg?raw';
 import downIcon from 'heroicons/24/outline/arrow-down.svg?raw';
 import './style.css';
-import { attachAccountControls, initializeAccountControls } from './account.js';
-import { openCloudFiles } from './cloud-files.js';
+import { attachAccountControls, getSessionId, initializeAccountControls } from './account.js';
+import { openCloudFiles, saveCloudSource } from './cloud-files.js';
 import { Machine, Status, diagnosticsHtml, escapeHtml, hex } from './machine.js';
 import { parseSRecord, toSRecord, splitBinary, outputBytes, denseSRecordBytes as denseBytes } from './binutils.js';
 import { Keyboard } from './keyboard.js';
@@ -77,15 +77,16 @@ function readStore(){
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   } catch { return {}; }
 }
-function persist(){
+function persist(forceSave=false){
   try {
     const stored = readStore();
-    if (prefs.autosave && stored.rev !== storeRevision) storeConflict = true;
-    if (!prefs.autosave || storeConflict) { localStorage.setItem(storeKey, JSON.stringify({ ...stored, prefs })); if (storeConflict) showConflict(); return; }
+    if ((prefs.autosave || forceSave) && stored.rev !== storeRevision) storeConflict = true;
+    if ((!prefs.autosave && !forceSave) || storeConflict) { localStorage.setItem(storeKey, JSON.stringify({ ...stored, prefs })); if (storeConflict) showConflict(); return false; }
     const rev = `${Date.now()}-${Math.random()}`;
     localStorage.setItem(storeKey, JSON.stringify({ project, activeFile, breakpoints: [...breakpoints], prefs, rev }));
     storeRevision = rev;
-  } catch { setStatus('Browser storage is full or unavailable. Export the project to save your changes.'); }
+    return true;
+  } catch { setStatus('Browser storage is full or unavailable. Export the project to save your changes.'); return false; }
 }
 function showConflict(){setStatus(conflictMessage);const label=document.querySelector('.autosave');if(label)label.textContent='Not saved';}
 window.addEventListener('storage',event=>{if(event.key===storeKey&&prefs.autosave&&readStore().rev!==storeRevision){storeConflict=true;showConflict();}});
@@ -97,7 +98,7 @@ function renderApp(){
   app.innerHTML=`<header class="appbar navbar"><div class="container-fluid">
     <button class="sidebar-toggle" data-action="toggle-sidebar" aria-label="${prefs.sidebarVisible?'Hide':'Show'} project sidebar" aria-controls="project-sidebar" aria-expanded="${prefs.sidebarVisible}" title="${prefs.sidebarVisible?'Hide':'Show'} project sidebar">${icon(sidebarIcon)}</button>
     <div class="navbar-brand"><b>easier68k</b></div>
-    <ul class="menu-row nav">${menu('File',['New source','Open files…','Open project…','Save','Save as…','Export project…','Print source','Close file'])}${menu('Edit',['Undo','Redo','Find…','Find next','Replace…','Comment selection','Uncomment selection','Select all'])}${menu('Project',['Assemble','Run program','New source','Add include file…','Add binary data…'])}${menu('View',['Memory','Stack','Breakpoints','Hardware','Output window','Trace log','Symbol table','Listing'])}${menu('Options',['Assembler options…','Editor options…','Simulator options…','Enable exceptions','68020 assembly'])}${menu('Help',['Quick reference','Instruction set','About easier68k'])}</ul>
+    <ul class="menu-row nav">${menu('File',['New source','Open files…','Open project…','Save','Save as…','Download source','Export project…','Print source','Close file'])}${menu('Edit',['Undo','Redo','Find…','Find next','Replace…','Comment selection','Uncomment selection','Select all'])}${menu('Project',['Assemble','Run program','New source','Add include file…','Add binary data…'])}${menu('View',['Memory','Stack','Breakpoints','Hardware','Output window','Trace log','Symbol table','Listing'])}${menu('Options',['Assembler options…','Editor options…','Simulator options…','Enable exceptions','68020 assembly'])}${menu('Help',['Quick reference','Instruction set','About easier68k'])}</ul>
     <div class="bar-tools"><span class="autosave"><i></i> ${storeConflict?'Not saved':prefs.autosave?'Saved locally':'Autosave off'}</span><button class="help-btn" data-command="Quick reference">Help</button><span id="account-slot"></span></div>
   </div></header>
   <div class="app-body row g-0 ${prefs.sidebarVisible?'':'sidebar-hidden'}"><aside id="project-sidebar" class="explorer col-3">
@@ -302,7 +303,7 @@ function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile
 if(t.id==='bin-srecord'){bin.text=t.value;}}
 function onKeyDown(e){if(e.key==='Enter'&&e.target.id==='memory-address-input'){e.preventDefault();doAction('mem-go');return;}if(e.key==='Enter'&&e.target.id==='bin-goto'){e.preventDefault();doAction('bin-goto');return;}if(e.key==='Escape')document.body.classList.remove('output-expanded');if(!simulatorShortcuts&&tab==='simulator')return;if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();command('Save');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='o'){e.preventDefault();command('Open files…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();command('Find…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='h'){e.preventDefault();command('Replace…');}else if(e.key==='F9'){e.preventDefault();assemble();}else if(e.key==='F5'){e.preventDefault();runProgram();}else if(e.key==='F10'){e.preventDefault();stepOver();}else if(e.key==='F11'){e.preventDefault();stepInto();}else if(e.target.id==='source-editor'&&e.key==='Tab'){e.preventDefault();document.execCommand('insertText',false,' '.repeat(prefs.tabSize));}}
 function closeMenus(){document.querySelectorAll('.menu-toggle.show').forEach(toggle=>Dropdown.getInstance(toggle)?.hide());}
-function command(name){switch(name){case 'New source':newSource();break;case 'Open files…':$('#file-input').click();break;case 'Open project…':$('#project-input').click();break;case 'Save':saveCurrent();break;case 'Save as…':saveAs();break;case 'Export project…':downloadProject();break;case 'Print source':window.print();break;case 'Close file':closeFile();break;case 'Undo':$('#source-editor')?.focus();document.execCommand('undo');break;case 'Redo':$('#source-editor')?.focus();document.execCommand('redo');break;case 'Find…':showFind(false);break;case 'Find next':findNext();break;case 'Replace…':showFind(true);break;case 'Comment selection':commentSelection(true);break;case 'Uncomment selection':commentSelection(false);break;case 'Select all':$('#source-editor')?.select();break;case 'Assemble':assemble();tab='editor';render();break;case 'Run program':runProgram();tab='simulator';render();break;case 'New source':newSource();break;case 'Add include file…':$('#file-input').click();break;case 'Add binary data…':$('#data-input').click();break;case 'Memory':showSimView('memory');break;case 'Stack':showSimView('stack');break;case 'Breakpoints':showSimView('breakpoints');break;case 'Hardware':showSimView('hardware');break;case 'Output window':showSimView('output');break;case 'Trace log':showSimView('trace');break;case 'Symbol table':showSimView('symbols');break;case 'Listing':showSimView('source');break;case 'Assembler options…':showAssemblerOptions();break;case 'Editor options…':showEditorOptions();break;case 'Simulator options…':showSimulatorOptions();break;case 'Enable exceptions':prefs.exceptionVectors=!prefs.exceptionVectors;invalidateAssembly();persist();render();showToast(`Exceptions ${prefs.exceptionVectors?'enabled':'disabled'}. Reassemble to apply.`);break;case '68020 assembly':prefs.bitFields=!prefs.bitFields;invalidateAssembly();persist();render();showToast(`68020 assembly ${prefs.bitFields?'enabled':'disabled'}`);break;case 'Quick reference':showHelp('quick');break;case 'Instruction set':showHelp('instructions');break;case 'About easier68k':showHelp('about');break;default:if(name.startsWith('Toggle ')){artifactType=name.slice(7).toLowerCase().replaceAll('-','');buildOpen=true;drawDockArtifact();drawBuild();}}}
+function command(name){switch(name){case 'New source':newSource();break;case 'Open files…':$('#file-input').click();break;case 'Open project…':$('#project-input').click();break;case 'Save':saveCurrent();break;case 'Save as…':saveAs();break;case 'Download source':download(activeFile,project.files[activeFile]??'','text/plain');break;case 'Export project…':downloadProject();break;case 'Print source':window.print();break;case 'Close file':closeFile();break;case 'Undo':$('#source-editor')?.focus();document.execCommand('undo');break;case 'Redo':$('#source-editor')?.focus();document.execCommand('redo');break;case 'Find…':showFind(false);break;case 'Find next':findNext();break;case 'Replace…':showFind(true);break;case 'Comment selection':commentSelection(true);break;case 'Uncomment selection':commentSelection(false);break;case 'Select all':$('#source-editor')?.select();break;case 'Assemble':assemble();tab='editor';render();break;case 'Run program':runProgram();tab='simulator';render();break;case 'New source':newSource();break;case 'Add include file…':$('#file-input').click();break;case 'Add binary data…':$('#data-input').click();break;case 'Memory':showSimView('memory');break;case 'Stack':showSimView('stack');break;case 'Breakpoints':showSimView('breakpoints');break;case 'Hardware':showSimView('hardware');break;case 'Output window':showSimView('output');break;case 'Trace log':showSimView('trace');break;case 'Symbol table':showSimView('symbols');break;case 'Listing':showSimView('source');break;case 'Assembler options…':showAssemblerOptions();break;case 'Editor options…':showEditorOptions();break;case 'Simulator options…':showSimulatorOptions();break;case 'Enable exceptions':prefs.exceptionVectors=!prefs.exceptionVectors;invalidateAssembly();persist();render();showToast(`Exceptions ${prefs.exceptionVectors?'enabled':'disabled'}. Reassemble to apply.`);break;case '68020 assembly':prefs.bitFields=!prefs.bitFields;invalidateAssembly();persist();render();showToast(`68020 assembly ${prefs.bitFields?'enabled':'disabled'}`);break;case 'Quick reference':showHelp('quick');break;case 'Instruction set':showHelp('instructions');break;case 'About easier68k':showHelp('about');break;default:if(name.startsWith('Toggle ')){artifactType=name.slice(7).toLowerCase().replaceAll('-','');buildOpen=true;drawDockArtifact();drawBuild();}}}
 function doAction(action,e){switch(action){case 'console-font-smaller':case 'console-font-larger':prefs.consoleFontSize+=action==='console-font-larger'?1:-1;applyConsoleFont();persist();break;case 'copy-program':copyText(project.files[activeFile]??'','Program copied.');break;case 'paste-cursor':pasteAtCursor();break;case 'toggle-sidebar':prefs.sidebarVisible=!prefs.sidebarVisible;persist();render();break;case 'download-artifact':if(artifactType==='srecord'&&binaryAssembly)download(`${activeFile.replace(/\.X68$/i,'')}.S68`,binaryAssembly.srec,'text/plain');else if(artifactType==='listing')download(`${activeFile.replace(/\.X68$/i,'')}.L68`,artifactText('listing'),'text/plain');else download(`${activeFile.replace(/\.X68$/i,'')}.SYM`,artifactText('symbols'),'text/plain');break;case 'toggle-build':buildOpen=!buildOpen;drawBuild();break;case 'run':running?pauseProgram():runProgram();break;case 'run-to':runToCursor();break;case 'step-over':stepOver();break;case 'step-into':stepInto();break;case 'undo':undoStep();break;case 'reload':restartProgram();break;case 'clear-console':consoleText='';textCursor=[0,0];drawSimulator();break;case 'download-log':download('sim68k.log',consoleText,'text/plain');break;case 'clear-trace':traceEntries=[];traceLength=0;render();break;case 'clear-graphics':graphics.clear();render();break;case 'mem-go':memAddress=parseAddr($('#memory-address-input').value)&0xffffff;render();break;case 'mem-back':memAddress=Math.max(0,memAddress-16);render();break;case 'mem-forward':memAddress=Math.min(0xfffff0,memAddress+16);render();break;case 'mem-pageback':memAddress=Math.max(0,memAddress-memoryRows*16);render();break;case 'mem-pageforward':memAddress=Math.min(0xfffff0,memAddress+memoryRows*16);render();break;case 'mem-fill':fillMemory();break;case 'mem-copy':copyMemory();break;case 'mem-save':saveMemory();break;case 'stack-up':stackOffset-=24;render();break;case 'stack-down':stackOffset+=24;render();break;case 'stack-home':stackOffset=0;render();break;case 'clear-breakpoints':breakpoints.clear();persist();render();break;case 'reset-hardware':if(machine.status()===Status.Interrupt)return;hardware={switches:Array(8).fill(0),buttons:Array(8).fill(0),leds:Array(8).fill(0),ledMask:0,seven:Array(8).fill(0),sevenValue:0};syncHardwareInputs();if(machine.cpu)machine.writeMemory(0xe00000,new Uint8Array(17));machine.syncHardwareOutputs();syncHardwareView();render();break;case 'set-leds':setLedMask(parseAddr($('#led-mask').value));break;case 'set-seven':setSeven(parseAddr($('#seven-value').value));break;case 'copy-symbols':copyText(artifactText('symbols'),'Symbol table copied');break;case 'bin-new':newBinary();break;case 'bin-open':$('#bin-file-input').click();break;case 'bin-load-srec':loadSrecText();break;case 'bin-save-srec':saveSrec();break;case 'bin-goto':binOffset=Math.max(0,parseAddr($('#bin-goto').value)-bin.base)&~15;render();break;case 'bin-back':binOffset=Math.max(0,binOffset-16);render();break;case 'bin-next':binOffset=Math.min(Math.max(0,bin.bytes.length-1)&~15,binOffset+16);render();break;case 'bin-fill':fillBinRange();break;case 'bin-copy':copyBin();break;case 'bin-export-bin':exportBin();break;case 'bin-export-split':exportSplit();break;case 'close-dialog':$('#dialog').close();break;}}
 function toggleBreakpoint(file,line){const key=`${file}:${line}`;breakpoints.has(key)?breakpoints.delete(key):breakpoints.add(key);persist();const count=document.querySelector('.sim-tabs [data-simview="breakpoints"] span');if(count)count.textContent=breakpoints.size;}
 function showSimView(view){tab='simulator';simView=view;render();}
@@ -313,8 +314,35 @@ function confirmReplace(name,content){
 function confirmDiscardBin(){return !bin.dirty||confirm('Discard unexported EASyBIN edits?');}
 function newSource(){const name=prompt('Source filename','UNTITLED.X68');if(!name)return;let filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;if(!confirmReplace(filename))return;invalidateAssembly();project.files[filename]='';activeFile=filename;dirty=false;persist();render();$('#source-editor').focus();}
 function closeFile(){const names=Object.keys(project.files);if(project.files[activeFile]&&!confirm(names.length<2?`Erase the contents of ${activeFile}?`:`Delete ${activeFile} from the project?`))return;invalidateAssembly();for(const key of [...breakpoints])if(key.slice(0,key.lastIndexOf(':'))===activeFile)breakpoints.delete(key);if(names.length<2){project.files[activeFile]='';dirty=false;}else{delete project.files[activeFile];activeFile=Object.keys(project.files)[0];}persist();render();}
-function saveCurrent(){persist();dirty=false;const text=project.files[activeFile]??'';download(activeFile,text,'text/plain');setStatus(`${activeFile} saved`);render();}
-function saveAs(){const name=prompt('Save source as',activeFile);if(!name)return;const filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;const source=project.files[activeFile];if(filename!==activeFile&&!confirmReplace(filename,source))return;invalidateAssembly();project.files[filename]=source;activeFile=filename;saveCurrent();}
+let savingSource = false;
+async function saveCurrent(){
+  if (savingSource) return;
+  const name = activeFile, content = project.files[name] ?? '';
+  const local = persist(true);
+  if (getSessionId()) {
+    savingSource = true;
+    try {
+      if (!await saveCloudSource({ name, content })) return;
+      setStatus(`Saved ${name} to your account`);
+    } catch (error) {
+      setStatus(`${local ? 'Saved locally. ' : ''}Cloud save failed: ${error.message}`);
+      return;
+    } finally {
+      savingSource = false;
+    }
+  } else {
+    if (!local) return;
+    setStatus(`Saved ${name} in this browser`);
+  }
+  if (activeFile === name && project.files[name] === content) {
+    dirty = false;
+    $('.active-file i')?.remove();
+    document.querySelectorAll('.tree-file[data-file]').forEach(file=>{
+      if (file.dataset.file===name) file.querySelector('i')?.remove();
+    });
+  }
+}
+function saveAs(){const name=prompt('Save source as',activeFile);if(!name)return;const filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;const source=project.files[activeFile];if(filename!==activeFile&&!confirmReplace(filename,source))return;invalidateAssembly();project.files[filename]=source;activeFile=filename;dirty=true;render();saveCurrent();}
 function downloadProject(){const payload={format:'easy68k-project',version:1,name:project.name,files:project.files,binaries:project.binaries};download(`${project.name.replace(/[^\w.-]+/g,'_')}.easy68k.json`,JSON.stringify(payload,null,2),'application/json');}
 async function loadProject(e){
   const f=e.target.files[0];if(!f)return;
@@ -836,7 +864,7 @@ initializeAccountControls(() => {
   `);
   const dialog = $('#dialog');
   openCloudFiles(dialog, source, ({ name, content }) => {
-    if (!confirmReplace(name, content)) return;
+    if (!confirmReplace(name, content)) return false;
     invalidateAssembly();
     project.files[name] = content;
     activeFile = name;
@@ -846,5 +874,6 @@ initializeAccountControls(() => {
     persist();
     render();
     setStatus(`Opened ${name} from your account`);
+    return true;
   });
 });

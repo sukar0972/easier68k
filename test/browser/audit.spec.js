@@ -148,7 +148,9 @@ test('source new, save as, download, close, project import/export and autosave',
   await expect(page.locator('#source-editor')).toBeEmpty(); await page.locator('#source-editor').fill(demo);
   await prompts(page,['RENAMED'], () => menu(page,'File','Save as…'));
   await expect(page.locator('.active-file')).toContainText('RENAMED.X68');
-  const source = await download(page, () => page.keyboard.press('Control+s')); expect(source.bytes.toString()).toBe(demo);
+  await page.keyboard.press('Control+s');
+  await expect(page.locator('#status-text')).toContainText('in this browser');
+  const source = await download(page, () => menu(page,'File','Download source')); expect(source.bytes.toString()).toBe(demo);
   const exported = await download(page, () => menu(page,'File','Export project…'));
   const payload = JSON.parse(exported.bytes); expect(payload.files['RENAMED.X68']).toBe(demo);
   page.once('dialog',d=>d.accept()); await menu(page,'File','Close file'); await expect(page.locator('.tree-file[data-file="RENAMED.X68"]')).toHaveCount(0);
@@ -355,9 +357,10 @@ test('range dialogs cancel without mutations and reject oversized allocations',a
   await page.locator('[data-tab="easybin"]').click();await prompts(page,[null],()=>action(page,'bin-fill'));await expect(page.locator('.bin-byte')).toHaveCount(0);
 });
 
-test('Save as downloads the newly named source and clipboard failure reports failure',async({page})=>{
+test('Download source uses the new name after Save as, and clipboard failure reports failure',async({page})=>{
   await page.goto('/app/');await page.locator('#source-editor').fill(demo);
-  const result=await download(page,()=>prompts(page,['COPY'],()=>menu(page,'File','Save as…')));expect(result.name).toBe('COPY.X68');expect(result.bytes.toString()).toBe(demo);
+  await prompts(page,['COPY'],()=>menu(page,'File','Save as…'));
+  const result=await download(page,()=>menu(page,'File','Download source'));expect(result.name).toBe('COPY.X68');expect(result.bytes.toString()).toBe(demo);
   await page.keyboard.press('F9');await expect(page.locator('#status-text')).toContainText('Assembled');await page.locator('[data-tab="simulator"]').click();await view(page,'symbols');
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw new Error('denied');}},configurable:true}));
   await action(page,'copy-symbols');await expect(page.locator('.toast')).toContainText('unavailable');

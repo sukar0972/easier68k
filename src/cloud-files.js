@@ -1,26 +1,67 @@
-import { getSessionToken } from './account.js';
+import { getSessionId, getSessionToken } from './account.js';
 
-async function request(path = '', options = {}) {
+async function request(path = '', options = {}, session = getSessionId()) {
   const token = await getSessionToken();
   if (!token) throw new Error('Sign in to access cloud files.');
+  if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
   const response = await fetch('/api/files' + path, {
     ...options, headers: { ...options.headers, Authorization: `Bearer ${token}` },
   });
   if (response.status === 204) return;
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) throw new Error(data?.error ?? 'Cloud storage is unavailable.');
+  if (!response.ok || !data) {
+    const error = new Error(data?.error ?? 'Cloud storage is unavailable.');
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
 const pathFor = name => '/' + encodeURIComponent(name);
 const match = version => ({ 'If-Match': `"${version}"` });
 
+let revisionSession;
+const revisions = new Map();
+
+function sourceRevisions() {
+  const session = getSessionId();
+  if (session !== revisionSession) {
+    revisions.clear();
+    revisionSession = session;
+  }
+  return revisions;
+}
+
+export async function saveCloudSource({ name, content }, files, session = getSessionId()) {
+  if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
+  const known = sourceRevisions();
+  let version = known.get(name);
+  if (!version) {
+    const existing = (files ?? (await request('', {}, session)).files).find(file => file.name === name);
+    if (existing && !confirm(`Replace the cloud copy of ${name} with this file?`)) return false;
+    version = existing?.version;
+  }
+  if (session !== getSessionId()) throw new Error('Your sign-in changed. Try saving again.');
+  try {
+    const saved = await request(pathFor(name), {
+      method: 'PUT', body: content,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', ...(version ? match(version) : { 'If-None-Match': '*' }) },
+    }, session);
+    if (session === getSessionId()) known.set(name, saved.version);
+    return true;
+  } catch (error) {
+    if (session === getSessionId() && error.status === 409) known.delete(name);
+    throw error;
+  }
+}
+
 export function openCloudFiles(dialog, activeSource, openSource) {
   const body = dialog.querySelector('[data-cloud-panel]');
   const status = body.querySelector('[role="status"]');
   const list = body.querySelector('ul');
   const save = body.querySelector('[data-cloud-save]');
-  const { name, content } = activeSource;
+  const { name } = activeSource;
+  const session = getSessionId();
   let files = [];
 
   function action(label, callback) {
@@ -33,7 +74,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
   }
 
   async function refresh() {
-    ({ files } = await request());
+    ({ files } = await request('', {}, session));
     list.replaceChildren();
     for (const file of files) {
       const row = document.createElement('li');
@@ -42,11 +83,12 @@ export function openCloudFiles(dialog, activeSource, openSource) {
       label.textContent = file.name;
       label.className = 'me-auto text-break';
       row.append(label, action('Open', async () => {
-        const source = await request(pathFor(file.name));
-        if (dialog.open && status.isConnected) openSource(source);
+        const source = await request(pathFor(file.name), {}, session);
+        if (session === getSessionId() && dialog.open && status.isConnected && openSource(source)) sourceRevisions().set(source.name, source.version);
       }), action('Delete', async () => {
         if (!confirm(`Delete the cloud copy of ${file.name}?`)) return;
-        await request(pathFor(file.name), { method: 'DELETE', headers: match(file.version) });
+        await request(pathFor(file.name), { method: 'DELETE', headers: match(file.version) }, session);
+        if (session === getSessionId()) sourceRevisions().delete(file.name);
         await refresh();
         status.textContent = 'Cloud copy deleted.';
       }));
@@ -68,12 +110,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
   }
 
   save.addEventListener('click', () => perform(async () => {
-    const existing = files.find(file => file.name === name);
-    if (existing && !confirm(`Replace the cloud copy of ${name} with this file?`)) return;
-    await request(pathFor(name), {
-      method: 'PUT', body: content,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8', ...(existing ? match(existing.version) : { 'If-None-Match': '*' }) },
-    });
+    if (!await saveCloudSource(activeSource, files, session)) return;
     await refresh();
     status.textContent = `Saved ${name} to your account.`;
   }));
