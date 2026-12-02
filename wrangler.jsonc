@@ -1,5 +1,9 @@
 {
   "name": "easier68k",
+  "r2_buckets": [{
+    "binding": "BINARIES",
+    "bucket_name": "easier68k-binaries"
+  }],
   "compatibility_date": "2026-11-30",
   "main": "worker/index.js",
   "assets": {
