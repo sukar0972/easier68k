@@ -1,3 +1,4 @@
+import { validateCloudBinaries } from './cloud-binaries.js';
 import { getSessionId, getSessionToken } from './account.js';
 
 async function request(path = '', options = {}, session = getSessionId()) {
@@ -60,8 +61,12 @@ export function scheduleCloudAutosave(name, readSource, report) {
   }, 900));
 }
 
-async function writeCloudSource({ name, content }, files, session, automatic) {
+async function writeCloudSource({ name, content, binaries }, files, session, automatic) {
   if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
+  if (binaries !== undefined) {
+    const invalid = validateCloudBinaries(binaries);
+    if (invalid) throw new Error(invalid.error);
+  }
   const known = sourceRevisions();
   let version = known.get(name);
   if (!version && automatic) return false;
@@ -73,8 +78,9 @@ async function writeCloudSource({ name, content }, files, session, automatic) {
   if (session !== getSessionId()) throw new Error('Your sign-in changed. Try saving again.');
   try {
     const saved = await request(pathFor(name), {
-      method: 'PUT', body: content,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8', ...(version ? match(version) : { 'If-None-Match': '*' }) },
+      method: 'PUT',
+      body: binaries === undefined ? content : JSON.stringify({ content, binaries }),
+      headers: { 'Content-Type': binaries === undefined ? 'text/plain; charset=utf-8' : 'application/json', ...(version ? match(version) : { 'If-None-Match': '*' }) },
     }, session);
     if (session === getSessionId()) known.set(name, saved.version);
     return true;
@@ -89,6 +95,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
   const status = body.querySelector('[role="status"]');
   const list = body.querySelector('ul');
   const save = body.querySelector('[data-cloud-save]');
+  const includeBinaries = body.querySelector('[data-cloud-binaries]');
   const search = body.querySelector('input[type=search]');
   const { name } = activeSource;
   const session = getSessionId();
@@ -154,7 +161,9 @@ export function openCloudFiles(dialog, activeSource, openSource) {
 
   search.addEventListener('input', renderFiles);
   save.addEventListener('click', () => perform(async () => {
-    if (!await saveCloudSource(activeSource, files, session)) return;
+    const { binaries, ...source } = activeSource;
+    if (includeBinaries.checked) source.binaries = binaries;
+    if (!await saveCloudSource(source, files, session)) return;
     await refresh();
     status.textContent = `Saved ${name} to your account.`;
   }));

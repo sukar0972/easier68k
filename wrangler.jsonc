@@ -19,6 +19,10 @@
   "env": {
     "dev": {
       "name": "easier68k-dev",
+      "r2_buckets": [{
+        "binding": "BINARIES",
+        "bucket_name": "easier68k-dev-binaries"
+      }],
       "vars": {
         "CLERK_ISSUER": "https://honest-bug-9172.clerk.accounts.dev"
       },

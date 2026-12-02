@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { MAX_BUNDLE_BYTES, validateCloudBinaries } from '../src/cloud-binaries.js';
 
 const MAX_BYTES = 256 * 1024;
 const MAX_FILES = 200;
@@ -26,8 +27,8 @@ async function sessionOwner(request, issuer) {
   }
 }
 
-async function readSource(request) {
-  if (Number(request.headers.get('Content-Length')) > MAX_BYTES) return null;
+async function readSource(request, limit = MAX_BYTES) {
+  if (Number(request.headers.get('Content-Length')) > limit) return null;
   if (!request.body) return '';
   const reader = request.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -37,7 +38,7 @@ async function readSource(request) {
     const { value, done } = await reader.read();
     if (done) return source + decoder.decode();
     bytes += value.byteLength;
-    if (bytes > MAX_BYTES) {
+    if (bytes > limit) {
       await reader.cancel();
       return null;
     }
@@ -71,9 +72,16 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
 
   if (request.method === 'GET') {
     const file = await db.prepare(
-      'SELECT name, content, version FROM source_files WHERE owner_id = ? AND name = ?'
+      'SELECT name, content, version, attachment_key AS attachmentKey FROM source_files WHERE owner_id = ? AND name = ?'
     ).bind(owner, name).first();
-    return file ? reply(file) : error('File not found.', 404);
+    if (!file) return error('File not found.', 404);
+    const { attachmentKey, ...source } = file;
+    if (attachmentKey) {
+      const attachment = await env.BINARIES?.get(attachmentKey);
+      if (!attachment) return error('Cloud attachments are temporarily unavailable.', 503);
+      source.binaries = await attachment.json();
+    }
+    return reply(source);
   }
 
   const match = request.headers.get('If-Match');
@@ -83,41 +91,64 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
   if (!create && !version) return error('A file revision is required.', 428);
 
   if (request.method === 'DELETE') {
-    const result = await db.prepare(
-      'DELETE FROM source_files WHERE owner_id = ? AND name = ? AND version = ?'
-    ).bind(owner, name, version).run();
-    return result.meta.changes
+    const deleted = await db.prepare(
+      'DELETE FROM source_files WHERE owner_id = ? AND name = ? AND version = ? RETURNING attachment_key AS attachmentKey'
+    ).bind(owner, name, version).first();
+    if (deleted?.attachmentKey) await removeAttachment(env, deleted.attachmentKey);
+    return deleted
       ? new Response(null, { status: 204, headers })
       : error('The cloud file changed or no longer exists. Reopen the file list.', 409);
   }
 
-  if (!/^text\/plain(?:;|$)/i.test(request.headers.get('Content-Type') ?? '')) {
+  const bundled = /^application\/json(?:;|$)/i.test(request.headers.get('Content-Type') ?? '');
+  if (!bundled && !/^text\/plain(?:;|$)/i.test(request.headers.get('Content-Type') ?? '')) {
     return error('Send UTF-8 source as plain text.', 415);
   }
-  let content;
+  let content, binaries;
   try {
-    content = await readSource(request);
+    content = await readSource(request, bundled ? MAX_BUNDLE_BYTES : MAX_BYTES);
+    if (bundled && content !== null) ({ content, binaries } = JSON.parse(content));
   } catch {
-    return error('The source must be valid UTF-8.', 400);
+    return error('The source or attachment payload is invalid.', 400);
   }
-  if (content === null) return error('Source files can be up to 256 KiB.', 413);
+  if (content === null) return error(bundled ? 'Attachment upload is too large.' : 'Source files can be up to 256 KiB.', 413);
+  if (typeof content !== 'string') return error('Source files must contain text.', 400);
+  if (bundled && new TextEncoder().encode(content).length > MAX_BYTES) return error('Source files can be up to 256 KiB.', 413);
   if (content.includes('\0')) return error('Source files must contain text.', 400);
 
   const next = crypto.randomUUID();
+  let attachmentKey = null;
+  let previous;
+  if (bundled) {
+    const invalid = validateCloudBinaries(binaries);
+    if (invalid) return error(invalid.error, invalid.status);
+    if (!env.BINARIES) return error('Cloud attachments are unavailable.', 503);
+    if (!create) {
+      previous = await db.prepare('SELECT attachment_key AS attachmentKey FROM source_files WHERE owner_id = ? AND name = ? AND version = ?')
+        .bind(owner, name, version).first();
+      if (!previous) return error('The cloud file changed. Reopen the file list.', 409);
+    }
+    if (Object.keys(binaries).length) {
+      attachmentKey = `${owner}/${next}`;
+      await env.BINARIES.put(attachmentKey, JSON.stringify(binaries));
+    }
+  }
   const updatedAt = Date.now();
   const result = create
     ? await db.prepare(`
-        INSERT INTO source_files (owner_id, name, content, version, updated_at)
-        SELECT ?, ?, ?, ?, ?
+        INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key)
+        SELECT ?, ?, ?, ?, ?, ?
         WHERE (SELECT count(*) FROM source_files WHERE owner_id = ?) < ?
         ON CONFLICT(owner_id, name) DO NOTHING
-      `).bind(owner, name, content, next, updatedAt, owner, MAX_FILES).run()
+      `).bind(owner, name, content, next, updatedAt, attachmentKey, owner, MAX_FILES).run()
     : await db.prepare(`
-        UPDATE source_files SET content = ?, version = ?, updated_at = ?
+        UPDATE source_files SET content = ?, version = ?, updated_at = ?,
+          attachment_key = CASE WHEN ? THEN ? ELSE attachment_key END
         WHERE owner_id = ? AND name = ? AND version = ?
-      `).bind(content, next, updatedAt, owner, name, version).run();
+      `).bind(content, next, updatedAt, Number(bundled), attachmentKey, owner, name, version).run();
 
   if (!result.meta.changes) {
+    if (attachmentKey) await removeAttachment(env, attachmentKey);
     if (create) {
       const existing = await db.prepare(
         'SELECT 1 FROM source_files WHERE owner_id = ? AND name = ?'
@@ -126,7 +157,16 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     }
     return error('The cloud file changed or already exists. Reopen the file list.', 409);
   }
+  if (previous?.attachmentKey) await removeAttachment(env, previous.attachmentKey);
   return reply({ name, version: next, updatedAt }, create ? 201 : 200);
+}
+
+async function removeAttachment(env, key) {
+  try {
+    await env.BINARIES?.delete(key);
+  } catch {
+    console.warn('Cloud attachment cleanup failed');
+  }
 }
 
 export default {

@@ -857,21 +857,31 @@ window.matchMedia('(max-width:760px)').addEventListener('change',event=>{if(even
 render();
 if(new URLSearchParams(location.search).get('help')==='quick')showHelp();
 initializeAccountControls(() => {
-  const source = { name: activeFile, content: project.files[activeFile] ?? '' };
+  const binaries = Object.fromEntries(Object.entries(project.binaries).filter(([name]) => /\.bin$/i.test(name)));
+  const source = { name: activeFile, content: project.files[activeFile] ?? '', binaries };
+  const binaryCount = Object.keys(binaries).length;
   showDialog('Cloud source files', `
     <div data-cloud-panel>
     <p>Open or save a source file here to start autosaving its edits to your account.</p>
     <label class="d-block mb-2">Search recent source files <input class="form-control" type="search"></label>
     <button type="button" data-cloud-save>Save ${escapeHtml(source.name)} to account</button>
+    <label class="d-block mt-2"><input type="checkbox" data-cloud-binaries>
+      Replace cloud attachments with this project's ${binaryCount} .BIN file(s)
+    </label>
+    <small class="text-body-secondary">Up to 1 MiB per file and 5 MiB total. Reopening this source restores its attachments.</small>
     <p class="mt-2" role="status">Loading cloud files…</p>
     <ul class="list-unstyled mb-0"></ul>
     </div>
   `);
   const dialog = $('#dialog');
-  openCloudFiles(dialog, source, ({ name, content }) => {
+  openCloudFiles(dialog, source, ({ name, content, binaries = {} }) => {
     if (!confirmReplace(name, content)) return false;
+    for (const [filename, data] of Object.entries(binaries)) {
+      if (!confirmReplace(filename, data)) return false;
+    }
     invalidateAssembly();
     project.files[name] = content;
+    project.binaries = { ...project.binaries, ...binaries };
     activeFile = name;
     tab = 'editor';
     dirty = false;

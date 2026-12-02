@@ -9,6 +9,13 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
   database.exec(readFileSync(new URL('../migrations/0001_source_files.sql', import.meta.url), 'utf8'));
+  database.exec(readFileSync(new URL('../migrations/0002_binary_attachments.sql', import.meta.url), 'utf8'));
+  const objects = new Map();
+  const BINARIES = {
+    put: async (key, value) => objects.set(key, value),
+    get: async key => objects.has(key) ? { json: async () => JSON.parse(objects.get(key)) } : null,
+    delete: async key => objects.delete(key),
+  };
   const DB = {
     prepare: sql => ({
       bind: (...args) => ({
@@ -34,7 +41,7 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   const otherOrigin = await token('user_alice', 'https://other.test');
   const request = (access, path, options = {}) => worker.fetch(new Request(origin + '/api/files' + path, {
     ...options, headers: { ...(access && { Authorization: `Bearer ${access}` }), ...options.headers },
-  }), { DB, CLERK_ISSUER: issuer });
+  }), { DB, BINARIES, CLERK_ISSUER: issuer });
   const create = (access, path, body) => request(access, path, { method: 'PUT', body,
     headers: { 'Content-Type': 'text/plain', 'If-None-Match': '*' } });
 
@@ -50,13 +57,37 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   assert.deepEqual(await (await request(bob, '')).json(), { files: [] });
   assert.equal((await request(bob, path)).status, 404);
   assert.equal((await request(bob, path, { method: 'DELETE', headers: { 'If-Match': `"${version}"` } })).status, 409);
+  const bundle = (path, binaries, match) => request(alice, path, {
+    method: 'PUT', body: JSON.stringify({ content: ' SIMHALT', binaries }),
+    headers: { 'Content-Type': 'application/json', ...(match ? { 'If-Match': `"${match}"` } : { 'If-None-Match': '*' }) },
+  });
+  const binary = Buffer.alloc(1024 * 1024, 255).toString('base64');
+  assert.equal((await bundle(path, { 'large.BIN': Buffer.alloc(1024 * 1024 + 1).toString('base64') }, version)).status, 413);
+  const maxed = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`part${i}.BIN`, binary]));
+  assert.equal((await bundle(path, { ...maxed, 'extra.BIN': 'AA==' }, version)).status, 413);
+  assert.equal((await bundle(path, { '../bad.BIN': 'AA==' }, version)).status, 400);
+  const attachments = { 'Table.BIN': 'Ejb/', 'Empty.bin': '' };
+  const attached = await bundle(path, attachments, version);
+  assert.equal(attached.status, 200);
+  assert.equal((await bundle(path, {}, version)).status, 409);
+  assert.deepEqual((await (await request(alice, path)).json()).binaries, attachments);
+  assert.equal((await request(bob, path)).status, 404);
+  const attachedRevision = (await attached.json()).version;
   const update = () => request(alice, path, { method: 'PUT', body: ' SIMHALT',
-    headers: { 'Content-Type': 'text/plain', 'If-Match': `"${version}"` } });
+    headers: { 'Content-Type': 'text/plain', 'If-Match': `"${attachedRevision}"` } });
   const updated = await update();
   assert.equal(updated.status, 200);
   assert.equal((await update()).status, 409);
   assert.equal((await (await request(alice, path)).json()).content, ' SIMHALT');
+  assert.deepEqual((await (await request(alice, path)).json()).binaries, attachments);
   const next = await updated.json();
   assert.equal((await request(alice, path, { method: 'DELETE', headers: { 'If-Match': `"${next.version}"` } })).status, 204);
   assert.equal((await request(alice, path)).status, 404);
+  assert.equal(objects.size, 0);
+  const atLimit = await bundle('/ExactLimit.X68', maxed);
+  assert.equal(atLimit.status, 201);
+  assert.equal(Object.keys((await (await request(alice, '/ExactLimit.X68')).json()).binaries).length, 5);
+  const removed = await bundle('/ExactLimit.X68', {}, (await atLimit.json()).version);
+  assert.equal(removed.status, 200);
+  assert.equal(objects.size, 0);
 });
