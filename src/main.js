@@ -14,7 +14,7 @@ import upIcon from 'heroicons/24/outline/arrow-up.svg?raw';
 import downIcon from 'heroicons/24/outline/arrow-down.svg?raw';
 import './style.css';
 import { attachAccountControls, getSessionId, initializeAccountControls } from './account.js';
-import { openCloudFiles, saveCloudSource } from './cloud-files.js';
+import { openCloudFiles, saveCloudSource, scheduleCloudAutosave } from './cloud-files.js';
 import { Machine, Status, diagnosticsHtml, escapeHtml, hex } from './machine.js';
 import { parseSRecord, toSRecord, splitBinary, outputBytes, denseSRecordBytes as denseBytes } from './binutils.js';
 import { Keyboard } from './keyboard.js';
@@ -300,7 +300,7 @@ function moveBreakpoints(file,before,after){
   for(const line of moved)breakpoints.add(`${file}:${line}`);
 }
 function syncGutter(){const editor=$('#source-editor'),gutter=$('#source-gutter');if(editor&&gutter)gutter.scrollTop=editor.scrollTop;}
-function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile=activeFile;editorCursorOffset=t.selectionStart;moveBreakpoints(activeFile,project.files[activeFile]??'',t.value);project.files[activeFile]=t.value;invalidateAssembly();dirty=true;const lines=t.value.split('\n');$('#source-gutter').innerHTML=lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('');syncGutter();$('#cursor-position').textContent=`Ln ${t.value.slice(0,t.selectionStart).split('\n').length}, Col ${t.selectionStart-t.value.lastIndexOf('\n',t.selectionStart-1)}`;if(prefs.autosave)persist();const active=document.querySelector('.active-file');if(active)active.innerHTML=`<span class="fileglyph">X</span> ${escapeHtml(activeFile)} <i>●</i>`;return;}
+function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile=activeFile;editorCursorOffset=t.selectionStart;moveBreakpoints(activeFile,project.files[activeFile]??'',t.value);project.files[activeFile]=t.value;invalidateAssembly();dirty=true;const lines=t.value.split('\n');$('#source-gutter').innerHTML=lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('');syncGutter();$('#cursor-position').textContent=`Ln ${t.value.slice(0,t.selectionStart).split('\n').length}, Col ${t.selectionStart-t.value.lastIndexOf('\n',t.selectionStart-1)}`;if(prefs.autosave){persist();const name=activeFile;const sourceProject=project;scheduleCloudAutosave(name,()=>project===sourceProject?project.files[name]:undefined,message=>{if(activeFile===name&&project===sourceProject)setStatus(message);});}const active=document.querySelector('.active-file');if(active)active.innerHTML=`<span class="fileglyph">X</span> ${escapeHtml(activeFile)} <i>●</i>`;return;}
 if(t.id==='bin-srecord'){bin.text=t.value;}}
 function onKeyDown(e){if(e.key==='Enter'&&e.target.id==='memory-address-input'){e.preventDefault();doAction('mem-go');return;}if(e.key==='Enter'&&e.target.id==='bin-goto'){e.preventDefault();doAction('bin-goto');return;}if(e.key==='Escape')document.body.classList.remove('output-expanded');if(!simulatorShortcuts&&tab==='simulator')return;if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();command('Save');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='o'){e.preventDefault();command('Open files…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();command('Find…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='h'){e.preventDefault();command('Replace…');}else if(e.key==='F9'){e.preventDefault();assemble();}else if(e.key==='F5'){e.preventDefault();runProgram();}else if(e.key==='F10'){e.preventDefault();stepOver();}else if(e.key==='F11'){e.preventDefault();stepInto();}else if(e.target.id==='source-editor'&&e.key==='Tab'){e.preventDefault();document.execCommand('insertText',false,' '.repeat(prefs.tabSize));}}
 function closeMenus(){document.querySelectorAll('.menu-toggle.show').forEach(toggle=>Dropdown.getInstance(toggle)?.hide());}
@@ -860,7 +860,8 @@ initializeAccountControls(() => {
   const source = { name: activeFile, content: project.files[activeFile] ?? '' };
   showDialog('Cloud source files', `
     <div data-cloud-panel>
-    <p>Save individual .X68 or .ASM files to your account.</p>
+    <p>Open or save a source file here to start autosaving its edits to your account.</p>
+    <label class="d-block mb-2">Search recent source files <input class="form-control" type="search"></label>
     <button type="button" data-cloud-save>Save ${escapeHtml(source.name)} to account</button>
     <p class="mt-2" role="status">Loading cloud files…</p>
     <ul class="list-unstyled mb-0"></ul>

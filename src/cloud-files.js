@@ -32,10 +32,39 @@ function sourceRevisions() {
   return revisions;
 }
 
-export async function saveCloudSource({ name, content }, files, session = getSessionId()) {
+let pendingWrite = Promise.resolve();
+
+export function saveCloudSource(source, files, session = getSessionId(), automatic = false) {
+  const write = pendingWrite.then(() => writeCloudSource(source, files, session, automatic));
+  pendingWrite = write.catch(() => {});
+  return write;
+}
+
+const autosaveTimers = new Map();
+
+export function scheduleCloudAutosave(name, readSource, report) {
+  clearTimeout(autosaveTimers.get(name));
+  const session = getSessionId();
+  if (!session || !sourceRevisions().has(name)) return;
+  autosaveTimers.set(name, setTimeout(async () => {
+    autosaveTimers.delete(name);
+    const content = readSource();
+    if (content === undefined || session !== getSessionId()) return;
+    try {
+      if (await saveCloudSource({ name, content }, undefined, session, true)) report('Saved to your account');
+    } catch (error) {
+      report(error.status === 409
+        ? 'Cloud copy changed. Your edit is local. Use Save to review replacing it.'
+        : `Cloud autosave failed: ${error.message}`);
+    }
+  }, 900));
+}
+
+async function writeCloudSource({ name, content }, files, session, automatic) {
   if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
   const known = sourceRevisions();
   let version = known.get(name);
+  if (!version && automatic) return false;
   if (!version) {
     const existing = (files ?? (await request('', {}, session)).files).find(file => file.name === name);
     if (existing && !confirm(`Replace the cloud copy of ${name} with this file?`)) return false;
@@ -60,6 +89,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
   const status = body.querySelector('[role="status"]');
   const list = body.querySelector('ul');
   const save = body.querySelector('[data-cloud-save]');
+  const search = body.querySelector('input[type=search]');
   const { name } = activeSource;
   const session = getSessionId();
   let files = [];
@@ -75,14 +105,26 @@ export function openCloudFiles(dialog, activeSource, openSource) {
 
   async function refresh() {
     ({ files } = await request('', {}, session));
+    files.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
+    renderFiles();
+  }
+
+  function renderFiles() {
+    const query = search.value.trim().toLowerCase();
+    const matches = files.filter(file => file.name.toLowerCase().includes(query));
     list.replaceChildren();
-    for (const file of files) {
+    for (const file of matches) {
       const row = document.createElement('li');
       row.className = 'd-flex align-items-center gap-2 py-1 flex-wrap';
       const label = document.createElement('span');
       label.textContent = file.name;
       label.className = 'me-auto text-break';
-      row.append(label, action('Open', async () => {
+      const updated = document.createElement('time');
+      const date = new Date(file.updatedAt);
+      updated.dateTime = date.toISOString();
+      updated.textContent = date.toLocaleString();
+      updated.className = 'small text-body-secondary';
+      row.append(label, updated, action('Open', async () => {
         const source = await request(pathFor(file.name), {}, session);
         if (session === getSessionId() && dialog.open && status.isConnected && openSource(source)) sourceRevisions().set(source.name, source.version);
       }), action('Delete', async () => {
@@ -94,7 +136,8 @@ export function openCloudFiles(dialog, activeSource, openSource) {
       }));
       list.append(row);
     }
-    status.textContent = files.length ? '' : 'No source files saved to your account yet.';
+    status.textContent = !files.length ? 'No source files saved to your account yet.'
+      : matches.length ? '' : 'No matching source files.';
   }
 
   async function perform(operation) {
@@ -109,6 +152,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
     }
   }
 
+  search.addEventListener('input', renderFiles);
   save.addEventListener('click', () => perform(async () => {
     if (!await saveCloudSource(activeSource, files, session)) return;
     await refresh();

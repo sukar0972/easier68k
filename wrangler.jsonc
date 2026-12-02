@@ -15,5 +15,19 @@
     "database_name": "easier68k-source",
     "database_id": "ca7a05ff-bbbc-4d05-b701-b21fb76449f5",
     "migrations_dir": "migrations"
-  }]
+  }],
+  "env": {
+    "dev": {
+      "name": "easier68k-dev",
+      "vars": {
+        "CLERK_ISSUER": "https://honest-bug-9172.clerk.accounts.dev"
+      },
+      "d1_databases": [{
+        "binding": "DB",
+        "database_name": "easier68k-dev-source",
+        "database_id": "11c72104-c1b2-4116-9da8-f2e0bff80718",
+        "migrations_dir": "migrations"
+      }]
+    }
+  }
 }
