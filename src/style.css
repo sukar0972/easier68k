@@ -175,3 +175,10 @@ body.output-expanded .output-window-layout canvas{max-width:100%;height:auto}
 
 /* Room to scroll the gutter as far as the text, past a horizontal scrollbar. */
 .source-gutter::after{content:'';display:block;height:40px}
+
+.tree-group{align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:4px 7px}
+.tree-group button{margin-left:auto;white-space:nowrap}
+.tree-row{display:flex;align-items:center;gap:4px}
+.tree-row .tree-file{flex:1;min-width:0}
+.tree-download{flex:none;display:grid;place-items:center}
+.tree-download svg{width:14px;height:14px}

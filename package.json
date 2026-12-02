@@ -18,6 +18,7 @@
   "dependencies": {
     "@clerk/clerk-js": "^6.48.1",
     "bootstrap": "5.3.8",
+    "fflate": "^0.8.3",
     "heroicons": "^2.2.0",
     "jose": "^6.2.19"
   },

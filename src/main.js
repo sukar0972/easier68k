@@ -93,6 +93,45 @@ function showConflict(){setStatus(conflictMessage);const label=document.querySel
 window.addEventListener('storage',event=>{if(event.key===storeKey&&prefs.autosave&&readStore().rev!==storeRevision){storeConflict=true;showConflict();}});
 function setStatus(message){const el=document.querySelector('#status-text');if(el)el.textContent=message;}
 function download(name, data, type='application/octet-stream'){const blob=data instanceof Blob?data:new Blob([data],{type});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
+function fileCategory(category) {
+  const isSource = category === 'source';
+  const names = Object.keys(isSource ? project.files : project.binaries);
+  const title = isSource ? 'Source files' : 'Project data';
+  return `<section aria-label="${title}">
+    <div class="tree-group ${isSource ? '' : 'data-group'}">
+      <b>${title.toUpperCase()}</b><span>${names.length}</span>
+      <button type="button" data-download-category="${category}" aria-label="Download all ${title.toLowerCase()}" ${names.length ? '' : 'disabled'}>Download all</button>
+    </div>
+    ${names.map(name => {
+      const safeName = escapeHtml(name);
+      const selected = isSource && activeFile === name;
+      return `<div class="tree-row">
+        <button type="button" class="tree-file ${isSource ? (selected ? 'active' : '') : 'data-file'}" ${isSource ? 'data-file' : 'data-bin'}="${safeName}">
+          <span class="fileglyph ${isSource ? '' : 'data'}">${isSource ? 'X' : 'B'}</span><span>${safeName}</span>${selected && dirty ? '<i>●</i>' : ''}
+        </button>
+        <button type="button" class="tree-download" data-download-file="${safeName}" data-category="${category}" aria-label="Download ${safeName}" title="Download ${safeName}">${icon(downloadIcon)}</button>
+      </div>`;
+    }).join('') || '<div class="tree-empty">No include or binary files</div>'}
+  </section>`;
+}
+
+async function downloadCategory(category) {
+  const isSource = category === 'source';
+  const files = Object.entries(isSource ? project.files : project.binaries);
+  if (!files.length) return;
+  const filename = `${project.name.replace(/[^\w.-]+/g, '_')}-${category}.zip`;
+  try {
+    const { zipSync, strToU8 } = await import('fflate');
+    const entries = Object.fromEntries(files.map(([name, content]) => [
+      name.replace(/[\x00-\x1f\x7f%/\\:]/g, char => '%'+char.charCodeAt(0).toString(16).padStart(2, '0'))
+        .replace(/^\.{1,2}$/, dots => '%2e'.repeat(dots.length)),
+      isSource ? strToU8(content) : fromB64(content),
+    ]));
+    download(filename, zipSync(entries, { level: 0 }), 'application/zip');
+  } catch (error) {
+    showToast(`Could not download files: ${error.message}`);
+  }
+}
 function renderApp(){
   const focused=document.activeElement?.dataset,refocus=focused?.tab?`[data-tab="${focused.tab}"]`:focused?.simview?`[data-simview="${focused.simview}"]`:focused?.action==='toggle-sidebar'?'.sidebar-toggle':null;
   document.querySelectorAll('.menu-toggle').forEach(toggle=>Dropdown.getInstance(toggle)?.dispose());
@@ -105,11 +144,7 @@ function renderApp(){
   <div class="app-body row g-0 ${prefs.sidebarVisible?'':'sidebar-hidden'}"><aside id="project-sidebar" class="explorer col-3">
     <div class="explorer-head"><span>PROJECT</span><div><button title="New source" data-command="New source">＋</button><button title="Add files" data-command="Open files…">↥</button></div></div>
     <div class="project-name"><span class="twisty">${icon(chevronIcon)}</span><span class="folderglyph">${icon(folderIcon)}</span><b>${escapeHtml(project.name)}</b></div>
-    <div class="file-tree"><div class="tree-group">SOURCE FILES <span>${Object.keys(project.files).length}</span></div>${Object.keys(project.files).map(name=>`<button class="tree-file ${activeFile===name?'active':''}" data-file="${escapeHtml(name)}"><span class="fileglyph">X</span><span>${escapeHtml(name)}</span>${activeFile===name&&dirty?'<i>●</i>':''}</button>`).join('')}<div class="tree-group data-group">PROJECT DATA <span>${Object.keys(project.binaries).length}</span></div>${Object.keys(project.binaries).map(name=>`<button class="tree-file data-file" data-bin="${escapeHtml(name)}"><span class="fileglyph data">B</span><span>${escapeHtml(name)}</span></button>`).join('')||'<div class="tree-empty">No include or binary files</div>'}</div>
-    <div class="explorer-downloads d-flex flex-wrap gap-1 p-2" role="group" aria-label="Project downloads">
-      <button type="button" data-command="Download source" title="Download selected source">${icon(downloadIcon)} Download</button>
-      <button type="button" data-command="Export project…" title="Download all source and data files as a project">Download all</button>
-    </div>
+    <div class="file-tree">${fileCategory('source')}${fileCategory('data')}</div>
     <div class="explorer-foot"><button data-command="Quick reference">⌘ &nbsp; Keyboard shortcuts</button></div>
   </aside>
   <main class="main-area col-9"><div class="worktabs"><ul class="mode-tabs nav nav-tabs"><li class="nav-item ${tab==='editor'?'active':''}"><a href="#" data-tab="editor" class="nav-link ${tab==='editor'?'active':''}">Editor</a></li><li class="nav-item ${tab==='simulator'?'active':''}"><a href="#" data-tab="simulator" class="nav-link ${tab==='simulator'?'active':''}">Simulator</a></li><li class="nav-item ${tab==='easybin'?'active':''}"><a href="#" data-tab="easybin" class="nav-link ${tab==='easybin'?'active':''}">EASyBIN</a></li></ul><div class="active-file">${tab==='easybin'?'<span class="fileglyph data">B</span> Binary / S-record utility':`<span class="fileglyph">X</span> ${escapeHtml(activeFile)}`}${dirty?' <i>●</i>':''}</div><div class="tab-actions"><button class="btn" data-command="Save" title="Save (Ctrl+S)">Save</button><button data-command="Assemble" title="Assemble (F9)" class="btn btn-success assemble-btn">Assemble <kbd>F9</kbd></button></div></div>
@@ -257,6 +292,18 @@ function bind(){
   
 }
 function onClick(e){
+  const fileDownload = e.target.closest('[data-download-file]');
+  if (fileDownload) {
+    const { downloadFile: name, category } = fileDownload.dataset;
+    if (category === 'source') download(name, project.files[name], 'text/plain');
+    else download(name, fromB64(project.binaries[name]));
+    return;
+  }
+  const categoryDownload = e.target.closest('[data-download-category]');
+  if (categoryDownload) {
+    downloadCategory(categoryDownload.dataset.downloadCategory);
+    return;
+  }
   const cmd=e.target.closest('[data-command]');if(cmd){if(cmd.tagName==='A')e.preventDefault();closeMenus();command(cmd.dataset.command);return;}
   const mode=e.target.closest('[data-tab]');if(mode){e.preventDefault();tab=mode.dataset.tab;persist();render();return;}
   const view=e.target.closest('[data-simview]');if(view){e.preventDefault();simView=view.dataset.simview;render();return;}
