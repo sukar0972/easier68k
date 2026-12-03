@@ -20,7 +20,7 @@ import { parseSRecord, toSRecord, splitBinary, outputBytes, denseSRecordBytes as
 import { Keyboard } from './keyboard.js';
 import { GraphicsScreen, colorCss } from './graphics.js';
 
-const DEMO = `* easier68k — sample program\n        ORG     $1000\nSTART   MOVEQ   #9,D0          ; count down from nine\n        MOVEQ   #0,D1          ; sum\nLOOP    ADD.W   D0,D1\n        SUBQ.W  #1,D0\n        BNE     LOOP\n        SIMHALT\n        END     START`;
+const DEMO = `* easier68k — Hello, world!\n        ORG     $1000\nSTART   LEA     MESSAGE,A1\n        MOVEQ   #13,D0          ; Print the message and a newline\n        TRAP    #15\n        SIMHALT\nMESSAGE DC.B    'Hello, world!',0\n        END     START`;
 const storeKey = 'web68k-studio-v1';
 const legacyStoreKey = 'easy68k-studio-v3';
 const saved = readStore();
