@@ -176,7 +176,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 - **Where:** Save button, File → Save (Ctrl+S), File → Save as….
 - **Try:** edit, Ctrl+S; Save as `COPY`.
 - **Works:** `●` clears; status "Saved NAME in this browser" (or "to your account" when signed in); Save as adds `COPY.X68` and switches to it.
-- **Bombadil:** ✅ via `file` action + `autosaveMatchesEditor`, `breakpointsPointIntoFiles`
+- **Bombadil:** ✅ Save as via `file` action + `autosaveMatchesEditor`, `breakpointsPointIntoFiles` · ◐ Save (random clicks only)
 
 ### Open files / include files
 - **Where:** File → Open files… (Ctrl+O), ↥ button, Project → Add include file….
@@ -242,9 +242,9 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Keyboard shortcuts
 | Key | Action | Bombadil |
 | --- | --- | --- |
-| F9 | Assemble | ✅ `key` action |
-| F5 | Run / pause | ✅ `key` action |
-| F10 / F11 | Step over / trace into | ✅ `key` action |
+| F9 | Assemble | ◐ `key` action |
+| F5 | Run / pause | ◐ `key` action |
+| F10 / F11 | Step over / trace into | ◐ `key` action |
 | Ctrl+S | Save | ✗ |
 | Ctrl+O | Open files | ✗ |
 | Ctrl+F / Ctrl+H | Find / replace | ✗ |
