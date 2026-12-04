@@ -39,7 +39,10 @@ const project = {
 if (!Object.keys(project.files).length) project.files['HELLO.X68'] = DEMO;
 let activeFile = project.files[saved.activeFile] !== undefined ? saved.activeFile : Object.keys(project.files)[0];
 let tab = 'editor', simView = 'source', buildOpen = true, dirty = false;
-let machine = new Machine(), assembled = false, diagnostics = [], simulationDiagnostics = [], binaryAssembly = null, breakpoints = new Set(saved.breakpoints ?? []);
+let machine = new Machine(), assembled = false, diagnostics = [], simulationDiagnostics = [], binaryAssembly = null, breakpoints = new Set((Array.isArray(saved.breakpoints) ? saved.breakpoints : []).filter(key => {
+  const bp = parseBreakpoint(key);
+  return !!bp && Object.hasOwn(project.files, bp.file) && bp.line < project.files[bp.file].split('\n').length;
+}));
 let traceLength = 0;   // rows the trace shows: at most 3000, and rewinding shrinks it like the old shift()-based list
 let runTimer = 0, running = false, runMode = 'run', runBudget = 0, traceEntries = [], executed = 0, consoleText = '', pendingRead = false;
 const hostHistory = new Map();
@@ -209,7 +212,7 @@ function stackMarkup(){
   return `<div class="subview-head"><div><b>68000 STACK</b><span>Address register A7 · current SP ${fmtAddr(sp)}</span></div><div><button data-action="stack-up">${icon(upIcon)} Lower addresses</button><button data-action="stack-down">${icon(downIcon)} Higher addresses</button><button data-action="stack-home">Follow SP</button></div></div><div class="stack-summary"><div><small>STACK POINTER</small><b>${fmtAddr(sp)}</b></div><div><small>CALL FRAMES</small><b>${machine.stack().length}</b></div><div><small>STACK TOP</small><b>${fmtAddr(machine.cpu.getStackTop())}</b></div></div><div class="memory-table"><table class="table table-sm table-striped"><thead><tr><th>ADDRESS</th><th>WORDS</th><th>ASCII</th></tr></thead><tbody>${rows.join('')}</tbody></table>${count?'':'<div class="tree-empty stack-empty">The stack is empty. Pushed values appear below $1000000.</div>'}</div><div class="call-stack"><div class="panel-title">SUBROUTINE CALL STACK</div>${machine.stack().slice().reverse().map(f=>`<div class="call-frame"><b>${escapeHtml(f.label_name)}</b><span>${fmtAddr(f.address)}</span><small>${f.label_location?`${escapeHtml(f.label_location.file)}:${f.label_location.line+1}`:''}</small></div>`).join('')||'<div class="tree-empty">No active subroutine calls</div>'}</div>`;
 }
 function breakpointsMarkup(){
-  const rows=[...breakpoints].sort().map(key=>{const [file,n]=key.split(':'),line=Number(n),src=(project.files[file]||'').split('\n')[line]||'';return `<tr class="breakpoint-row"><td><input type="checkbox" checked data-remove-breakpoint="${escapeHtml(key)}"></td><td>${escapeHtml(file)}</td><td>${line+1}</td><td><code>${escapeHtml(src.trim()||'(blank line)')}</code></td><td><button class="btn btn-sm" data-remove-breakpoint="${escapeHtml(key)}">Remove</button></td></tr>`;}).join('');
+  const rows=[...breakpoints].sort().map(key=>{const bp=parseBreakpoint(key),file=bp?.file??key,line=bp?.line??0,src=(project.files[file]||'').split('\n')[line]||'';return `<tr class="breakpoint-row"><td><input type="checkbox" checked data-remove-breakpoint="${escapeHtml(key)}"></td><td>${escapeHtml(file)}</td><td>${line+1}</td><td><code>${escapeHtml(src.trim()||'(blank line)')}</code></td><td><button class="btn btn-sm" data-remove-breakpoint="${escapeHtml(key)}">Remove</button></td></tr>`;}).join('');
   return `<div class="subview-head"><div><b>BREAKPOINTS</b><span>Stop before the selected source line executes.</span></div><button data-action="clear-breakpoints">Clear all</button></div>${rows?`<table class="table table-striped table-sm breakpoint-table"><thead><tr><th>ENABLED</th><th>FILE</th><th>LINE</th><th>SOURCE</th><th></th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="empty-state compact"><h2>No breakpoints</h2><p>Click a dot beside a source line to add one.</p></div>'}`;
 }
 function hardwareIrqHint(enabled){
@@ -335,6 +338,17 @@ function onChange(e){const t=e.target;
   if(t.id==='bin-base'){bin.base=parseAddr(t.value);render();return;}if(t.id==='bin-entry'){bin.entry=parseAddr(t.value);return;}if(t.id==='bin-format'){bin.format=t.value;return;}if(t.id==='bin-split'){bin.split=Number(t.value);return;}if(t.id==='bin-length'){const length=Math.max(0,parseInt(t.value,16)||0);bin.outputLength=length;$('#bin-end').value=hex(bin.base+length-1,6);return;}
   if(t.id==='show-warnings'){prefs.showWarnings=t.checked;persist();drawBuild();return;}
 }
+// Breakpoint keys are "FILE:line" with a 0-based line; file names may contain colons.
+function parseBreakpoint(key){
+  if(typeof key!=='string')return null;
+  const split=key.lastIndexOf(':'),digits=key.slice(split+1);
+  if(split<0||!/^(0|[1-9]\d*)$/.test(digits))return null;
+  const line=Number(digits);
+  return Number.isSafeInteger(line)?{file:key.slice(0,split),line}:null;
+}
+function clearFileBreakpoints(file){for(const key of [...breakpoints])if(parseBreakpoint(key)?.file===file)breakpoints.delete(key);}
+// Replacing a file's text wholesale makes its old line breakpoints meaningless.
+function replaceSource(name,content){if(project.files[name]!==content)clearFileBreakpoints(name);project.files[name]=content;}
 function moveBreakpoints(file,before,after){
   const old=before.split('\n'),now=after.split('\n');
   let head=0,tail=0;
@@ -342,13 +356,15 @@ function moveBreakpoints(file,before,after){
   while(tail<old.length-head&&tail<now.length-head&&old[old.length-1-tail]===now[now.length-1-tail])tail++;
   const moved=[];
   for(const key of [...breakpoints]){
-    const split=key.lastIndexOf(':'),line=Number(key.slice(split+1));
-    if(key.slice(0,split)!==file)continue;
+    const bp=parseBreakpoint(key);
+    if(bp?.file!==file)continue;
     breakpoints.delete(key);
+    const {line}=bp;
+    if(line>=old.length)continue; // already stale: drop it rather than shift it further
     if(line>=old.length-tail)moved.push(line+now.length-old.length);
     else if(line<now.length-tail)moved.push(line);
   }
-  for(const line of moved)breakpoints.add(`${file}:${line}`);
+  for(const line of moved)if(line>=0&&line<now.length)breakpoints.add(`${file}:${line}`);
 }
 function syncGutter(){const editor=$('#source-editor'),gutter=$('#source-gutter');if(editor&&gutter)gutter.scrollTop=editor.scrollTop;}
 function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile=activeFile;editorCursorOffset=t.selectionStart;moveBreakpoints(activeFile,project.files[activeFile]??'',t.value);project.files[activeFile]=t.value;invalidateAssembly();dirty=true;const lines=t.value.split('\n');$('#source-gutter').innerHTML=lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('');syncGutter();$('#cursor-position').textContent=`Ln ${t.value.slice(0,t.selectionStart).split('\n').length}, Col ${t.selectionStart-t.value.lastIndexOf('\n',t.selectionStart-1)}`;if(prefs.autosave){persist();const name=activeFile;const sourceProject=project;scheduleCloudAutosave(name,()=>project===sourceProject?project.files[name]:undefined,message=>{if(activeFile===name&&project===sourceProject)setStatus(message);});}const active=document.querySelector('.active-file');if(active)active.innerHTML=`<span class="fileglyph">X</span> ${escapeHtml(activeFile)} <i>●</i>`;return;}
@@ -364,13 +380,14 @@ function confirmReplace(name,content){
   return current===undefined||current===content||current===''||confirm(`Replace the existing file ${name}?`);
 }
 function confirmDiscardBin(){return !bin.dirty||confirm('Discard unexported EASyBIN edits?');}
-function newSource(){const name=prompt('Source filename','UNTITLED.X68');if(!name)return;let filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;if(!confirmReplace(filename))return;invalidateAssembly();project.files[filename]='';activeFile=filename;dirty=false;persist();render();$('#source-editor').focus();}
-function closeFile(){const names=Object.keys(project.files);if(project.files[activeFile]&&!confirm(names.length<2?`Erase the contents of ${activeFile}?`:`Delete ${activeFile} from the project?`))return;invalidateAssembly();for(const key of [...breakpoints])if(key.slice(0,key.lastIndexOf(':'))===activeFile)breakpoints.delete(key);if(names.length<2){project.files[activeFile]='';dirty=false;}else{delete project.files[activeFile];activeFile=Object.keys(project.files)[0];}persist();render();}
+function newSource(){const name=prompt('Source filename','UNTITLED.X68');if(!name)return;let filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;if(!confirmReplace(filename))return;invalidateAssembly();clearFileBreakpoints(filename);project.files[filename]='';activeFile=filename;dirty=false;persist();render();$('#source-editor').focus();}
+function closeFile(){const names=Object.keys(project.files);if(project.files[activeFile]&&!confirm(names.length<2?`Erase the contents of ${activeFile}?`:`Delete ${activeFile} from the project?`))return;invalidateAssembly();clearFileBreakpoints(activeFile);if(names.length<2){project.files[activeFile]='';dirty=false;}else{delete project.files[activeFile];activeFile=Object.keys(project.files)[0];}persist();render();}
 let savingSource = false;
 async function saveCurrent(){
+  // Persist first: a Save As during a pending cloud save has already changed the local project.
+  const local = persist(true);
   if (savingSource) return;
   const name = activeFile, content = project.files[name] ?? '';
-  const local = persist(true);
   if (getSessionId()) {
     savingSource = true;
     try {
@@ -394,7 +411,7 @@ async function saveCurrent(){
     });
   }
 }
-function saveAs(){const name=prompt('Save source as',activeFile);if(!name)return;const filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;const source=project.files[activeFile];if(filename!==activeFile&&!confirmReplace(filename,source))return;invalidateAssembly();project.files[filename]=source;activeFile=filename;dirty=true;render();saveCurrent();}
+function saveAs(){const name=prompt('Save source as',activeFile);if(!name)return;const filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;const source=project.files[activeFile];if(filename!==activeFile&&!confirmReplace(filename,source))return;invalidateAssembly();replaceSource(filename,source);activeFile=filename;dirty=true;render();saveCurrent();}
 function downloadProject(){const payload={format:'easy68k-project',version:1,name:project.name,files:project.files,binaries:project.binaries};download(`${project.name.replace(/[^\w.-]+/g,'_')}.easy68k.json`,JSON.stringify(payload,null,2),'application/json');}
 async function loadProject(e){
   const f=e.target.files[0];if(!f)return;
@@ -411,7 +428,7 @@ async function loadProject(e){
   }catch(err){showToast(`Could not open project: ${err.message}`);}
   e.target.value='';
 }
-async function loadSourceFiles(e){invalidateAssembly();binOffset=0;const files=[...e.target.files];for(const f of files){const ext=f.name.split('.').pop().toLowerCase();if(['s68','s19','s28','s37','srec'].includes(ext)){const parsed=parseSRecord(await f.text());if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes:denseBytes(parsed.bytes),base:parsed.startAddress,entry:parsed.entryPoint,sourceName:f.name,outputLength:undefined,format:Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1',text:await f.text()};tab='easybin';continue;}if(ext==='bin'){const bytes=new Uint8Array(await f.arrayBuffer());if(!confirmReplace(f.name,toB64(bytes)))continue;project.binaries[f.name]=toB64(bytes);if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes,base:0,entry:0,sourceName:f.name,outputLength:undefined};tab='easybin';continue;}const content=await f.text();if(!confirmReplace(f.name,content))continue;project.files[f.name]=content;activeFile=f.name;tab='editor';}dirty=false;persist();render();setStatus(`Opened ${files.length} file${files.length===1?'':'s'}`);e.target.value='';}
+async function loadSourceFiles(e){invalidateAssembly();binOffset=0;const files=[...e.target.files];for(const f of files){const ext=f.name.split('.').pop().toLowerCase();if(['s68','s19','s28','s37','srec'].includes(ext)){const parsed=parseSRecord(await f.text());if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes:denseBytes(parsed.bytes),base:parsed.startAddress,entry:parsed.entryPoint,sourceName:f.name,outputLength:undefined,format:Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1',text:await f.text()};tab='easybin';continue;}if(ext==='bin'){const bytes=new Uint8Array(await f.arrayBuffer());if(!confirmReplace(f.name,toB64(bytes)))continue;project.binaries[f.name]=toB64(bytes);if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes,base:0,entry:0,sourceName:f.name,outputLength:undefined};tab='easybin';continue;}const content=await f.text();if(!confirmReplace(f.name,content))continue;replaceSource(f.name,content);activeFile=f.name;tab='editor';}dirty=false;persist();render();setStatus(`Opened ${files.length} file${files.length===1?'':'s'}`);e.target.value='';}
 async function loadDataFiles(e){invalidateAssembly();for(const f of e.target.files){const data=toB64(new Uint8Array(await f.arrayBuffer()));if(confirmReplace(f.name,data))project.binaries[f.name]=data;}persist();render();setStatus(`Added ${e.target.files.length} project data file${e.target.files.length===1?'':'s'}`);e.target.value='';}
 function b64ToBytes(s){if(typeof s==='string'){const binary=atob(s);return Uint8Array.from(binary,c=>c.charCodeAt(0));}if(Array.isArray(s))return Uint8Array.from(s);return new Uint8Array();}
 function fromB64(s){return b64ToBytes(s)}function toB64(bytes){let bin='';for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin)}
@@ -931,7 +948,7 @@ initializeAccountControls(() => {
       if (!confirmReplace(filename, data)) return false;
     }
     invalidateAssembly();
-    project.files[name] = content;
+    replaceSource(name, content);
     project.binaries = { ...project.binaries, ...binaries };
     activeFile = name;
     tab = 'editor';
