@@ -20,6 +20,19 @@
     "database_id": "ca7a05ff-bbbc-4d05-b701-b21fb76449f5",
     "migrations_dir": "migrations"
   }],
+  "previews": {
+    "vars": {
+      "CLERK_ISSUER": "https://honest-bug-9172.clerk.accounts.dev"
+    },
+    "d1_databases": [{
+      "binding": "DB",
+      "database_id": "11c72104-c1b2-4116-9da8-f2e0bff80718"
+    }],
+    "r2_buckets": [{
+      "binding": "BINARIES",
+      "bucket_name": "easier68k-dev-binaries"
+    }]
+  },
   "env": {
     "dev": {
       "name": "easier68k-dev",

@@ -308,3 +308,39 @@ test('workbench menus support keyboard navigation and layout stays usable at sma
     await page.screenshot({ path: `test-results/bootstrap-${width}.png` });
   }
 });
+
+test('replacing a source file drops its old breakpoints', async ({ page }) => {
+  await page.goto('/app/');
+  await page.locator('[aria-label="Toggle breakpoint at line 6"]').click();
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('web68k-studio-v1')).breakpoints);
+  await expect.poll(stored).toEqual(['HELLO.X68:5']);
+  const answers = ['B', 'HELLO'];
+  page.on('dialog', dialog => dialog.type() === 'prompt' ? dialog.accept(answers.shift()) : dialog.accept());
+  await page.evaluate(() => document.querySelector('[data-command="New source"]').click());
+  await page.evaluate(() => document.querySelector('[data-command="Save as…"]').click());
+  await expect(page.locator('.active-file')).toContainText('HELLO.X68');
+  await expect.poll(stored).toEqual([]);
+  await page.locator('#source-editor').fill(Array.from({ length: 7 }, (_, i) => ` MOVEQ #${i},D0`).join('\n') + '\n END $1000');
+  await page.locator('[data-tab="simulator"]').click();
+  await expect(page.locator('.sim-tabs [data-simview="breakpoints"] span')).toHaveText('0');
+});
+
+test('startup drops malformed and out-of-range breakpoints and keeps colon file names', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    localStorage.setItem('web68k-studio-v1', JSON.stringify({
+      project: { name: 'Seeded', files: { 'A:B.X68': ' ORG $1000\nSTART MOVEQ #1,D0\n SIMHALT\n END START' } },
+      activeFile: 'A:B.X68',
+      breakpoints: ['A:B.X68:1', 'A:B.X68:9', 'A:B.X68:01', 'A:B.X68:-1', 'A:B.X68:x', 'GONE.X68:0', 42, 'nocolon'],
+    }));
+  });
+  await page.goto('/app/');
+  await page.locator('.tab-actions [data-command="Assemble"]').click();
+  await expect(page.locator('#status-text')).toContainText('Assembled');
+  await page.locator('[data-tab="simulator"]').click();
+  await page.locator('[data-simview="breakpoints"]').click();
+  await expect(page.locator('.breakpoint-row')).toHaveCount(1);
+  await expect(page.locator('.breakpoint-row td').nth(1)).toHaveText('A:B.X68');
+  await expect(page.locator('.breakpoint-row td').nth(2)).toHaveText('2');
+});
