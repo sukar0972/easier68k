@@ -38,7 +38,9 @@ npm run drive -- screenshot proof.png
 npm run drive -- stop
 ```
 
-`click` takes the label a user sees ("File > Save as…" opens menus; `css=` selects directly). `dialog accept <text>` answers the next prompt, and `upload source <file>` supplies the file a chooser would. `npm run drive -- help` lists everything. [FEATURES.md](FEATURES.md) says how to exercise each feature and what to check. `npm run test:features` drives all of them and saves screenshots to `test/driver/evidence/`.
+`click` takes the label a user sees ("File > Save as…" opens menus; `css=` selects directly). `dialog accept <text>` answers the next prompt, `upload source <file>` supplies the file a chooser would, and `wait download <n>` waits for a download. `npm run drive -- help` lists everything. The session is private to the checkout and token-protected; `DRIVE_SESSION=<dir>` runs a separate one.
+
+[FEATURES.md](FEATURES.md) says how to exercise each feature and what to check. `npm run test:features` drives every feature except sign-in and cloud files (they need Clerk), checks the CLI itself, and saves screenshots to `test/driver/evidence/`.
 
 ## Credits and license
 

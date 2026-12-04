@@ -4,7 +4,7 @@ The user-facing features of the IDE at `/app/`, taken from `src/main.js`, `src/a
 
 **Bombadil column:** ✅ checked by a named property · ◐ exercised by actions, no property · ✗ not reached.
 
-**Driver:** `npm run test:features` (`test/driver/features.test.js`) runs every block below through the `drive` CLI, checks its **Works** line, and saves a screenshot to `test/driver/evidence/`. All blocks pass except sign-in and cloud files, which need Clerk. Programs used beyond the built-in samples are in `test/driver/programs/`.
+**Driver:** `npm run test:features` (`test/driver/features.test.js`) runs each block below through a `drive` session (the same client the CLI uses, plus a CLI smoke test), checks its **Works** line, and saves a screenshot to `test/driver/evidence/`. Sign-in and cloud files are not driven: the driver build has no Clerk. Programs beyond the built-in samples are in `test/driver/programs/`.
 
 Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.autosave`, dialogs `#dialog` (`#dialog-title`). The fuzz build has no Clerk key, so cloud features are unreachable there.
 
@@ -111,7 +111,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Breakpoints
 - **Where:** gutter dots (`.breakpoint-dot`, editor and Simulator source), Breakpoints tab (View → Breakpoints), Clear all, per-row Remove.
 - **Try:** set a dot on `SIMHALT`, Run.
-- **Works:** dot gets `.set`; console "Breakpoint at FILE:line" and run stops before that line; tab badge equals `.breakpoint-row` count; breakpoints follow line edits and persist.
+- **Works:** dot gets `.set`; console "Breakpoint at FILE:line" and run stops before that line; tab badge equals `.breakpoint-row` count (the tab lists them once a program is assembled); breakpoints follow line edits and persist.
 - **Bombadil:** ✅ `breakpointBadgeMatchesTable`, `breakpointsPointIntoFiles` · ✗ stops-at-breakpoint
 
 ### CPU registers and flags
@@ -188,7 +188,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 
 ### Project data (binary files)
 - **Where:** Project → Add binary data…; sidebar PROJECT DATA (`[data-bin]`).
-- **Works:** file listed; usable by `INCBIN` and TRAP file I/O; clicking opens it in EASyBIN.
+- **Works:** file listed; usable by `INCBIN` and TRAP file I/O (task 52 creates a data file; the list shows it at the next re-render, e.g. switching tabs); clicking opens it in EASyBIN.
 - **Bombadil:** ✗
 
 ### Downloads
@@ -257,7 +257,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 | Esc | Leave full-screen output | ✗ |
 
 ### Samples
-- There is no samples menu. A fresh profile starts with the Hello demo only.
+- There is no samples menu. A fresh profile starts with the Hello demo only. The driver has its own samples (`npm run drive -- load hello|subroutine|input|divzero|spin|memory|broken`).
 
 ---
 

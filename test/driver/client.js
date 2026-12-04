@@ -1,62 +1,133 @@
 // Client for the `drive` session daemon (test/driver/daemon.js).
+//
+// A session lives in a private directory (0700) scoped to this checkout:
+//   session.json  {id, pid, port, token, app, work}, 0600, written atomically by the daemon
+//   lock/         held while a session starts, so only one daemon is launched
+//   daemon.log    the last daemon's output
+//   work-<id>/    the daemon's build, downloads and scratch files
+// Every request carries the session token; a record counts as live only if its
+// daemon answers /health with the same id, so a reused PID is never trusted.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const daemonPath = join(dirname(fileURLToPath(import.meta.url)), 'daemon.js');
+const here = dirname(fileURLToPath(import.meta.url));
+const daemonPath = join(here, 'daemon.js');
+const checkout = resolve(here, '../..');
+const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-/** Where the session is recorded. DRIVE_SESSION selects another, for parallel sessions. */
-export const sessionPath = () => process.env.DRIVE_SESSION || join(tmpdir(), 'easier68k-drive', 'session.json');
-
-function alive(session) {
-  try { process.kill(session.pid, 0); return true; } catch { return false; }
+/** The session directory. DRIVE_SESSION picks another one, e.g. for parallel sessions. */
+export function sessionDir() {
+  if (process.env.DRIVE_SESSION) return resolve(process.env.DRIVE_SESSION);
+  const user = process.getuid?.() ?? userInfo().username;
+  const scope = createHash('sha256').update(checkout).digest('hex').slice(0, 12);
+  return join(tmpdir(), `easier68k-drive-${user}-${scope}`);
 }
 
-/** The running session, or null. Removes a stale session file. */
-export function current() {
-  const file = sessionPath();
-  if (!existsSync(file)) return null;
-  const session = JSON.parse(readFileSync(file, 'utf8'));
-  if (alive(session)) return session;
-  try { unlinkSync(file); } catch {}
-  return null;
+function privateDir() {
+  const dir = sessionDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    const info = statSync(dir);
+    if (info.uid !== process.getuid()) throw new Error(`${dir} belongs to another user`);
+    if (info.mode & 0o077) chmodSync(dir, 0o700);
+  }
+  return dir;
+}
+
+function readRecord(dir = sessionDir()) {
+  try { return JSON.parse(readFileSync(join(dir, 'session.json'), 'utf8')); } catch { return null; }
+}
+
+const authHeaders = record => ({ authorization: `Bearer ${record.token}` });
+
+async function healthy(record) {
+  try {
+    const response = await fetch(`http://127.0.0.1:${record.port}/health`, { headers: authHeaders(record), signal: AbortSignal.timeout(2000) });
+    return response.ok && (await response.json()).id === record.id;
+  } catch { return false; }
+}
+
+/** The live session record, or null. */
+export async function current() {
+  const record = readRecord();
+  return record && await healthy(record) ? record : null;
+}
+
+async function withLock(dir, fn) {
+  const lock = join(dir, 'lock');
+  for (let waited = 0; ; waited += 200) {
+    try { mkdirSync(lock); break; }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      // A starter that died mid-launch leaves the lock; startup never takes this long.
+      try { if (Date.now() - statSync(lock).mtimeMs > 180_000) { rmSync(lock, { recursive: true, force: true }); continue; } } catch {}
+      if (waited > 180_000) throw new Error(`drive: ${lock} is held by another starter`);
+      await sleep(200);
+    }
+  }
+  try { return await fn(); }
+  finally { rmSync(lock, { recursive: true, force: true }); }
 }
 
 /** Starts a session (build + server + Chromium) unless one is running. */
 export async function start({ headed = false } = {}) {
-  const running = current();
-  if (running) return running;
-  const file = sessionPath();
-  mkdirSync(dirname(file), { recursive: true });
-  const logFile = join(dirname(file), 'daemon.log');
-  const out = openSync(logFile, 'w');
-  const child = spawn(process.execPath, [daemonPath, file, ...(headed ? ['--headed'] : [])], { detached: true, stdio: ['ignore', out, out] });
-  child.unref();
-  for (let i = 0; i < 1200; i++) {
-    const session = current();
-    if (session) return session;
-    if (child.exitCode !== null) break;
-    await new Promise(done => setTimeout(done, 100));
-  }
-  throw new Error(`drive session did not start; see ${logFile}:\n${readFileSync(logFile, 'utf8')}`);
+  const dir = privateDir();
+  return withLock(dir, async () => {
+    const running = await current();
+    if (running) return running;
+    // No live daemon owns this directory, so its record and work dirs are leftovers.
+    rmSync(join(dir, 'session.json'), { force: true });
+    for (const name of readdirSync(dir)) if (name.startsWith('work-')) rmSync(join(dir, name), { recursive: true, force: true });
+
+    const id = randomUUID(), token = randomBytes(32).toString('hex');
+    const logFile = join(dir, 'daemon.log');
+    const out = openSync(logFile, 'w', 0o600);
+    const child = spawn(process.execPath, [daemonPath], {
+      detached: true,
+      stdio: ['ignore', out, out],
+      env: { ...process.env, DRIVE_DIR: dir, DRIVE_ID: id, DRIVE_TOKEN: token, DRIVE_HEADED: headed ? '1' : '' },
+    });
+    closeSync(out);
+    let exited = false;
+    child.on('exit', () => { exited = true; });
+    child.unref();
+    const log = () => existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+    for (let waited = 0; waited < 150_000; waited += 100) {
+      const record = readRecord(dir);
+      if (record?.id === id && await healthy(record)) return record;
+      if (exited) throw new Error(`drive session failed to start:\n${log()}`);
+      await sleep(100);
+    }
+    child.kill('SIGTERM'); // our own child: its pid cannot have been reused while we hold it
+    throw new Error(`drive session did not start within 150 s:\n${log()}`);
+  });
 }
 
 /** Sends one command. Resolves to its result; rejects with the driver's error message. */
 export async function send(cmd, ...args) {
-  const session = current() ?? await start();
-  const response = await fetch(`http://127.0.0.1:${session.port}/`, { method: 'POST', body: JSON.stringify({ cmd, args: args.map(String) }) });
-  const reply = await response.json();
+  const record = await current() ?? await start();
+  const response = await fetch(`http://127.0.0.1:${record.port}/`, {
+    method: 'POST',
+    headers: { ...authHeaders(record), 'content-type': 'application/json' },
+    body: JSON.stringify({ cmd, args: args.map(String) }),
+  });
+  const reply = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
   if (!reply.ok) throw new Error(reply.error);
   return reply.result;
 }
 
-/** Stops the session and deletes its build, browser profile and downloads. */
+/** Stops the session; the daemon deletes its build, browser profile and downloads. */
 export async function stop() {
-  const session = current();
-  if (!session) return 'no session';
-  await send('stop').catch(() => process.kill(session.pid, 'SIGTERM'));
-  for (let i = 0; i < 100 && alive(session); i++) await new Promise(done => setTimeout(done, 100));
-  return 'stopped';
+  const record = await current();
+  if (!record) return 'no session';
+  await fetch(`http://127.0.0.1:${record.port}/stop`, { method: 'POST', headers: authHeaders(record) }).catch(() => {});
+  for (let waited = 0; waited < 15_000; waited += 100) {
+    if (!await healthy(record)) return 'stopped';
+    await sleep(100);
+  }
+  throw new Error(`session ${record.id} (pid ${record.pid}) did not stop`);
 }

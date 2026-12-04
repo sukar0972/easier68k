@@ -5,6 +5,7 @@
 # ephemeral port (test/ide/serve.js), and runs the Bombadil spec against /app/.
 #   BOMBADIL_WORK=dir       parent for per-run work directories (default: $TMPDIR or /tmp)
 #   BOMBADIL_NO_SANDBOX=1   pass --no-sandbox to Chrome (containers, Ubuntu 24.04+ AppArmor)
+#   BOMBADIL_START_TIMEOUT  seconds to wait for the build and server (default 60)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 limit=${1:-2m}
@@ -39,12 +40,13 @@ fi
 # Build without Clerk and serve it on a port the OS picks (shared with the drive CLI).
 node test/ide/serve.js "$work" 2>"$work/server.log" &
 server=$!
-for _ in $(seq 300); do
+budget=${BOMBADIL_START_TIMEOUT:-60}
+for _ in $(seq $((budget * 10))); do
   [ -s "$work/port" ] && break
   kill -0 "$server" 2>/dev/null || { echo "App server failed to start:" >&2; cat "$work/server.log" >&2; exit 1; }
   sleep 0.1
 done
-[ -s "$work/port" ] || { echo "App server did not report a port within 30 s" >&2; exit 1; }
+[ -s "$work/port" ] || { echo "App build and server did not start within ${budget} s:" >&2; cat "$work/server.log" >&2; exit 1; }
 port=$(cat "$work/port")
 
 sandbox=()
