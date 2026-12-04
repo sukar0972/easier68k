@@ -2,8 +2,9 @@
 //
 // Run with `npm run test:fuzz` (or `test/bombadil/run.sh 10m`). The script
 // builds without a Clerk key so random clicks never reach a real auth instance.
-import { always, eventually, next, now } from "@antithesishq/bombadil";
+import { always, eventually, next, now, type Formula } from "@antithesishq/bombadil";
 import {
+  type ActionTemplate,
   actions,
   extract,
   registerCustomAction,
@@ -40,7 +41,7 @@ const ide = extract(s => {
     storedActive: stored.activeFile ?? null,
     storedText: stored.activeFile != null ? stored.project?.files?.[stored.activeFile] ?? null : null,
     activeFileLabel: text(s, ".active-file"),
-    activeTreeFile: d.querySelector<HTMLElement>(".tree-file.active")?.dataset.file ?? null,
+    activeTreeFiles: [...d.querySelectorAll<HTMLElement>(".tree-file.active")].map(f => f.dataset.file ?? ""),
     treeFiles: [...d.querySelectorAll<HTMLElement>(".tree-file[data-file]")].map(f => f.dataset.file ?? ""),
     storedFiles: Object.keys(stored.project?.files ?? {}),
     storedBreakpoints: Array.isArray((stored as any).breakpoints) ? (stored as any).breakpoints as string[] : [],
@@ -50,6 +51,9 @@ const ide = extract(s => {
     simStatus: text(s, "#sim-status"),
     runButton: text(s, ".run-button"),
     runDisabled: d.querySelector<HTMLButtonElement>(".run-button")?.disabled ?? null,
+    reloadEnabled: d.querySelector<HTMLButtonElement>('[data-action="reload"]')?.disabled === false,
+    stepEnabled: d.querySelector<HTMLButtonElement>('[data-action="step-into"]')?.disabled === false,
+    undoEnabled: d.querySelector<HTMLButtonElement>('[data-action="undo"]')?.disabled === false,
     executed,
     traceRows: d.querySelectorAll(".trace-row").length,
     console: d.querySelector("#sim-console")?.textContent ?? "",
@@ -95,7 +99,8 @@ export const appBoots = eventually(() => ide.current.ready).within(15, "seconds"
 export const noStartupError = always(() => !ide.current.startupError);
 
 /** The two PC readouts (toolbar and CPU panel) always agree. */
-export const pcReadoutsAgree = always(() => ide.current.simPc === ide.current.cpuPc);
+export const pcReadoutsAgree = always(() =>
+  !ide.current.ready || (ide.current.simPc !== null && ide.current.runButton !== null && ide.current.simPc === ide.current.cpuPc));
 
 /** The Run/Pause button label tracks the simulator status pill. */
 export const runButtonMatchesStatus = always(() => {
@@ -138,36 +143,51 @@ export const autosaveMatchesEditor = always(() => {
 });
 
 /** Editor contents survive a page reload while autosave reports "Saved locally". */
+const activeName = (label: string | null) => (label ?? "").replace(/^X\s*/, "").replace(/\s*●$/, "");
+// Checks the first state in which the reloaded app is ready; later edits cannot satisfy it.
+const firstReadyShows = (file: string, text: string): Formula => now(() =>
+  ide.current.ready
+    ? ide.current.editor === text && activeName(ide.current.activeFileLabel) === file
+    : next(() => firstReadyShows(file, text)));
+
+/** After a page reload the app comes back within 10 s showing the same file and text. */
 export const editorSurvivesReload = always(now(() => {
   const c = ide.current;
-  if (!c.ready || c.editor === null || !c.autosaveLabel?.includes("Saved locally")) return true;
-  const before = c.editor;
-  return next(() => last.current !== "Reload")
-    .or(eventually(() => ide.current.ready && ide.current.editor === before).within(10, "seconds"));
+  if (!c.ready || !c.editorTab || c.editor === null || !c.autosaveLabel?.includes("Saved locally")) return true;
+  const file = activeName(c.activeFileLabel), text = c.editor;
+  return next(() => last.current !== "Reload" ||
+    eventually(() => ide.current.ready).within(10, "seconds").and(firstReadyShows(file, text)));
 }));
 
 /** Reload resets the run: zero executed, empty trace, not running. */
-export const reloadResetsRun = always(() =>
-  !lastCustom("sim", "reload") || ide.current.simStatus === null || ide.current.runDisabled ||
-  (ide.current.executed === 0 && ide.current.simStatus !== "Running"));
+export const reloadResetsRun = always(now(() => {
+  if (!ide.current.simTab || !ide.current.reloadEnabled) return true;
+  return next(() => {
+    if (!lastCustom("sim", "reload")) return true;
+    const c = ide.current;
+    return c.executed === 0 && c.simStatus !== "Running" && c.simStatus !== "No program loaded" &&
+      (!c.traceView || c.traceRows === 0);
+  });
+}));
 
-/** Trace-into from a paused state executes at most one instruction. */
+/** Trace-into from a paused program executes exactly one instruction. */
 export const stepIsSingle = always(now(() => {
   const c = ide.current;
   // Only trust the simulator DOM while its tab is shown: hidden views are not redrawn.
-  if (!c.simTab || c.simStatus !== "Paused") return true;
+  if (!c.simTab || c.simStatus !== "Paused" || !c.stepEnabled) return true;
   const before = c.executed;
-  return next(() => !lastCustom("sim", "step-into") ||
-    (ide.current.executed - before >= 0 && ide.current.executed - before <= 1));
+  return next(() => !lastCustom("sim", "step-into") || ide.current.executed === before + 1);
 }));
 
 /** Stepping one instruction and then rewinding restores registers, SR, counter and console output. */
 export const rewindUndoesStep = always(now(() => {
   const c = ide.current;
-  if (!c.simTab || c.simStatus !== "Paused" || c.registers.length !== 16) return true;
+  if (!c.simTab || c.simStatus !== "Paused" || !c.stepEnabled || c.registers.length !== 16) return true;
   const regs = c.registers.join(","), sr = c.sr, executed = c.executed, out = c.console;
   return next(() => {
-    if (!lastCustom("sim", "step-into") || ide.current.executed !== executed + 1) return true;
+    if (!lastCustom("sim", "step-into")) return true;
+    // stepIsSingle requires the +1; undo must then be available and restore everything.
+    if (ide.current.executed !== executed + 1) return false;
     return next(() => !lastCustom("sim", "undo") ||
       (ide.current.registers.join(",") === regs && ide.current.sr === sr &&
        ide.current.executed === executed && ide.current.console === out));
@@ -178,7 +198,7 @@ export const rewindUndoesStep = always(now(() => {
 export const activeFileHighlighted = always(() => {
   const c = ide.current;
   if (!c.ready || !c.editorTab) return true;
-  return c.activeTreeFile !== null && (c.activeFileLabel ?? "").replace(/^X\s*/, "").replace(/\s*●$/, "") === c.activeTreeFile;
+  return c.activeTreeFiles.length === 1 && activeName(c.activeFileLabel) === c.activeTreeFiles[0];
 });
 
 /** With autosave on, localStorage has the same set of source files as the sidebar. */
@@ -362,7 +382,7 @@ export const ideActions = weighted([
   [2, actions(() => ["Reload"]).when(ready)],
   [8, actions(() => Object.values(PROGRAMS).map(p => loadProgram(p))).when(() => ready() && ide.current.editorTab)],
   [8, actions(() => {
-    const out = [];
+    const out: ActionTemplate[] = [];
     for (const kind of ["delete", "duplicate", "swap", "insert", "append"])
       for (let n = 0; n < 12; n++) out.push(mutate(kind, n, TOKENS[(n * 7 + kind.length) % TOKENS.length]));
     for (const t of TOKENS) out.push(mutate("insert", t.length, t), mutate("append", t.length, t));
