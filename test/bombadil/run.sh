@@ -2,7 +2,7 @@
 # Usage: test/bombadil/run.sh [time-limit] [extra bombadil args...]
 #
 # Builds the app without Clerk into a fresh work directory, serves it on an
-# ephemeral port, and runs the Bombadil spec against /app/.
+# ephemeral port (test/ide/serve.js), and runs the Bombadil spec against /app/.
 #   BOMBADIL_WORK=dir       parent for per-run work directories (default: $TMPDIR or /tmp)
 #   BOMBADIL_NO_SANDBOX=1   pass --no-sandbox to Chrome (containers, Ubuntu 24.04+ AppArmor)
 set -euo pipefail
@@ -36,22 +36,15 @@ if ! command -v chromium >/dev/null && ! command -v google-chrome >/dev/null && 
   mkdir -p "$work/bin" && ln -sf "$chrome" "$work/bin/chromium" && export PATH="$work/bin:$PATH"
 fi
 
-VITE_CLERK_PUBLISHABLE_KEY= npx vite build --logLevel error --outDir "$work/dist" --emptyOutDir
-
-# Serve this build only, on a port the OS picks; the server reports it once it is listening.
-(cd "$work" && exec node --input-type=module -e "
-  import { writeFileSync } from 'node:fs';
-  import { createAppServer } from $(node -p 'JSON.stringify(process.argv[1])' "$root/server.js");
-  const server = createAppServer();
-  server.listen(0, '127.0.0.1', () => writeFileSync('port', String(server.address().port)));
-" 2>"$work/server.log") &
+# Build without Clerk and serve it on a port the OS picks (shared with the drive CLI).
+node test/ide/serve.js "$work" 2>"$work/server.log" &
 server=$!
-for _ in $(seq 100); do
+for _ in $(seq 300); do
   [ -s "$work/port" ] && break
   kill -0 "$server" 2>/dev/null || { echo "App server failed to start:" >&2; cat "$work/server.log" >&2; exit 1; }
   sleep 0.1
 done
-[ -s "$work/port" ] || { echo "App server did not report a port within 10 s" >&2; exit 1; }
+[ -s "$work/port" ] || { echo "App server did not report a port within 30 s" >&2; exit 1; }
 port=$(cat "$work/port")
 
 sandbox=()

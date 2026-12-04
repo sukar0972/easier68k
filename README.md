@@ -23,6 +23,23 @@ Run `npm test` (requires `g++` for the Sim68K comparison). For browser tests, ru
 
 `npm run test:fuzz` is an opt-in randomized UI check. It drives the IDE with [Bombadil](https://github.com/antithesishq/bombadil) (Linux and macOS) for two minutes against the properties in `test/bombadil/ide.spec.ts`, using a build without Clerk. Pass a different limit with `test/bombadil/run.sh 10m`. Set `BOMBADIL_NO_SANDBOX=1` where Chrome cannot use its sandbox. On a violation the script prints the trace path; replay it with `npx bombadil browser inspect <trace>`.
 
+## Driving the IDE
+
+`npm run drive -- <command>` controls the IDE step by step in a long-lived session: a build without Clerk and a headless Chromium. Each call is one command, so an agent can act, read the result, and decide the next step. To prove a change works:
+
+```sh
+npm run drive -- start                 # build, serve, open /app/ (later commands also start it)
+npm run drive -- load hello            # a sample (hello subroutine input divzero spin memory broken) or a .X68 path
+npm run drive -- press F9              # or: click "Project > Assemble"
+npm run drive -- click Simulator
+npm run drive -- click "Trace into"
+npm run drive -- read registers        # also: state, memory 1000, console, breakpoints, status, storage
+npm run drive -- screenshot proof.png
+npm run drive -- stop
+```
+
+`click` takes the label a user sees ("File > Save as…" opens menus; `css=` selects directly). `dialog accept <text>` answers the next prompt, and `upload source <file>` supplies the file a chooser would. `npm run drive -- help` lists everything. [FEATURES.md](FEATURES.md) says how to exercise each feature and what to check. `npm run test:features` drives all of them and saves screenshots to `test/driver/evidence/`.
+
 ## Credits and license
 
 The assembler and simulator are ports of EASy68K 5.16. See the [original EASy68K repository](https://github.com/ProfKelly/EASy68K) for the Windows sources and docs, and [License.txt](License.txt) for the copyright and license notice. The full [GNU GPL v2 text](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) is available from the Free Software Foundation.

@@ -4,6 +4,8 @@ The user-facing features of the IDE at `/app/`, taken from `src/main.js`, `src/a
 
 **Bombadil column:** ✅ checked by a named property · ◐ exercised by actions, no property · ✗ not reached.
 
+**Driver:** `npm run test:features` (`test/driver/features.test.js`) runs every block below through the `drive` CLI, checks its **Works** line, and saves a screenshot to `test/driver/evidence/`. All blocks pass except sign-in and cloud files, which need Clerk. Programs used beyond the built-in samples are in `test/driver/programs/`.
+
 Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.autosave`, dialogs `#dialog` (`#dialog-title`). The fuzz build has no Clerk key, so cloud features are unreachable there.
 
 ---
@@ -121,7 +123,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Memory view
 - **Where:** Memory tab (View → Memory): address `#memory-address-input` + Go, Row/Page buttons, `#memory-rows`, `#memory-live`, Fill / Copy / Save.
 - **Try:** Go to `1000`; edit a `.memory-byte`; Fill a range.
-- **Works:** rows start at the address; ASCII column matches hex bytes; edited byte persists in the CPU; bad input restores the old value with a toast.
+- **Works:** rows start at the address; ASCII column matches hex bytes; edited byte persists in the CPU; bad input restores the old value with a toast; Fill and Save prompt for address and length (Fill also for the byte); Copy puts the rows currently shown on the clipboard as hex.
 - **Bombadil:** ✅ `memoryAsciiMatchesHex` · ✗ Fill / Save (prompts), Copy (clipboard)
 
 ### Stack view
@@ -144,7 +146,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Output window and graphics
 - **Where:** Output tab (View → Output window); `#graphics-canvas`; Clear text / Clear graphics; Esc leaves full-screen mode.
 - **Try:** run a program using graphics TRAP tasks.
-- **Works:** canvas shows the drawing; ReadMouse sees clicks on the canvas.
+- **Works:** canvas shows the drawing; Clear graphics restores the background; TRAP #15 task 33 with D1 = 2 sets `body.output-expanded`, and Esc removes it. (ReadMouse is not checked.)
 - **Bombadil:** ✗ (view opened, no graphics program)
 
 ### Hardware board
@@ -216,12 +218,14 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Sign in / Sign up
 - **Where:** top-right Sign in / Sign up (only with `VITE_CLERK_PUBLISHABLE_KEY`); landing "Sign in" → `/app/?sign-in`.
 - **Works:** Clerk modal; when signed in, a "Cloud files" button and user menu replace them; "Sign-in unavailable" if Clerk fails to load.
+- **Driver:** ✗ not driven: the driver build has no Clerk key.
 - **Bombadil:** ✗ (fuzz build has no Clerk)
 
 ### Cloud files
 - **Where:** "Cloud files" button → dialog: Save `NAME` to account, include .BIN attachments, search, per-file Open / Delete.
 - **Try:** save the active file, edit, reopen from the list.
 - **Works:** status "Saved NAME to your account"; later edits autosave to the cloud; Open asks before replacing a local file; Delete removes the row.
+- **Driver:** ✗ not driven: needs a signed-in Clerk session and the Worker API.
 - **Bombadil:** ✗
 
 ## EASyBIN
@@ -229,14 +233,14 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Binary / S-record utility
 - **Where:** EASyBIN tab: New, Open file, Load S-record (paste into `#bin-srecord`), Save S-record; base/entry/end/length/format/split fields; byte grid `.bin-byte`; Go to, Fill, Copy, Export BIN, Export split.
 - **Try:** paste the S-record from the build dock, Load S-record, edit a byte, Save S-record.
-- **Works:** stat cards show start/end/bytes; edited byte updates its ASCII; exports download `.S68` / `.bin` / split files.
+- **Works:** stat cards show start/end/bytes (BYTES is the address span: Hello is 28, not the 26 assembled, because SIMHALT writes both words at its own address as in EASy68K); edited byte updates its ASCII; exports download `.S68` / `.bin` / split files.
 - **Bombadil:** ◐ (clicks only)
 
 ## Help
 
 ### Quick reference / Instruction set / About
 - **Where:** Help button, Help menu, sidebar "Keyboard shortcuts".
-- **Works:** `#dialog` opens with the topic; close with ✕.
+- **Works:** `#dialog` opens; `#dialog-title` is "easier68k Workbench", "68000 instruction set" or "About easier68k"; close with ✕.
 - **Bombadil:** ◐
 
 ### Keyboard shortcuts
