@@ -687,7 +687,9 @@ function restoreHostState(state){consoleText=state.consoleText;textCursor=[...st
 function projectFileBytes(name){if(Object.hasOwn(project.binaries,name))return fromB64(project.binaries[name]);if(Object.hasOwn(project.files,name))return new TextEncoder().encode(project.files[name]);return null;}
 // Simulated programs may read editor sources but never change them.
 const isSourceFile=name=>Object.hasOwn(project.files,name);
-function putProjectFile(name,bytes){project.binaries[name]=toB64(bytes);persist();}
+// TRAP file tasks change project data mid-run without a full render, so redraw just the file list.
+function refreshFileTree(){const tree=document.querySelector('.file-tree');if(tree)tree.innerHTML=fileCategory('source')+fileCategory('data');}
+function putProjectFile(name,bytes){const added=!Object.hasOwn(project.binaries,name);project.binaries[name]=toB64(bytes);persist();if(added)refreshFileTree();}
 async function handleInterrupt(interrupt){const type=interrupt.type;let result={type};switch(type){
 case 'DisplayStringWithCRLF':displayText(`${interrupt.value}\n`);return result;
 case 'DisplayStringWithoutCRLF':displayText(interrupt.value);return result;
@@ -735,7 +737,7 @@ case 'WriteFile':{const f=openHandles.get(interrupt.value.handle);if(!f||f.readO
 case 'PositionFile':{const f=openHandles.get(interrupt.value.handle);if(!f||interrupt.value.offset<0)return {type,value:false};f.position=interrupt.value.offset;return {type,value:true};}
 case 'CloseFile':{const ok=openHandles.delete(interrupt.value);return {type,value:ok};}
 case 'CloseAllFiles':openHandles.clear();return {type,value:true};
-case 'DeleteFile':{const name=interrupt.value;const ok=!isSourceFile(name)&&Object.hasOwn(project.binaries,name);if(ok)delete project.binaries[name];persist();return {type,value:ok};}
+case 'DeleteFile':{const name=interrupt.value;const ok=!isSourceFile(name)&&Object.hasOwn(project.binaries,name);if(ok){delete project.binaries[name];refreshFileTree();}persist();return {type,value:ok};}
 case 'FileExists':return {type,value:projectFileBytes(interrupt.value)?'Writable':'Missing'};
 case 'FileDialog':{const path=prompt(`${interrupt.value.mode} file`,interrupt.value.path||'');return {type,value:path||null};}
 case 'PlaySound':case 'PlaySoundDirectX':{const data=projectFileBytes(interrupt.value);return {type,value:await playWave(data)};}
