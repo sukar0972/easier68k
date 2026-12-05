@@ -137,8 +137,13 @@ test('drive session: auth, UTF-8, timeouts and teardown', async () => {
     process.kill(record.pid, 'SIGKILL');
     const port = record.port, token = record.token;
     while (await new Promise(done => request({ host: '127.0.0.1', port, path: '/health', headers: { authorization: `Bearer ${token}` } }, res => { res.resume(); done(true); }).on('error', () => done(false)).end())) await new Promise(done => setTimeout(done, 20));
+    // Cleanup follows the id, not the record's `work` field.
+    const keep = join(env.DRIVE_SESSION, 'keep');
+    mkdirSync(keep);
+    writeFileSync(join(env.DRIVE_SESSION, 'session.json'), JSON.stringify({ ...record, work: keep }));
     assert.equal((await cli('stop')).stdout.trim(), 'no session');
     assert.ok(gone(), 'leftovers of the killed session removed');
+    assert.ok(existsSync(keep), 'a directory the record merely names is kept');
   } finally {
     // Never leave this session running, even after a failed assertion.
     if (existsSync(join(env.DRIVE_SESSION, 'session.json'))) await cli('stop');

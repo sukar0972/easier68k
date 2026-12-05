@@ -44,10 +44,14 @@ function readRecord(dir = sessionDir()) {
 
 const authHeaders = record => ({ authorization: `Bearer ${record.token}` });
 
-/** Whether `pid` is still this session's daemon (not exited, not reused by another program). */
-function daemonRunning(pid) {
-  try { process.kill(pid, 0); } catch { return false; } // ESRCH: exited; EPERM: another user's process
-  try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(daemonPath); } catch { return true; } // no /proc
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Whether `record.pid` is still this session's daemon (not exited, not a reused pid). */
+function daemonRunning(record) {
+  try { process.kill(record.pid, 0); } catch { return false; } // ESRCH: exited; EPERM: another user's process
+  // The daemon was started with DRIVE_ID=<id>; a reused pid was not. No /proc: trust the pid.
+  try { return readFileSync(`/proc/${record.pid}/environ`, 'utf8').split('\0').includes(`DRIVE_ID=${record.id}`); }
+  catch (error) { return error.code === 'ENOENT' && !existsSync('/proc/self'); }
 }
 
 /**
@@ -57,20 +61,26 @@ function daemonRunning(pid) {
  * or 'unknown' (no answer: busy, paused or unreachable), which proves nothing.
  */
 async function probe(record) {
-  if (!daemonRunning(record.pid)) return 'dead';
-  let response;
+  // An authenticated answer with our id is proof of life; check it first.
+  let response, body;
   try {
     response = await fetch(`http://127.0.0.1:${record.port}/health`, { headers: authHeaders(record), signal: AbortSignal.timeout(2000) });
-  } catch (error) { return error.cause?.code === 'ECONNREFUSED' ? 'dead' : 'unknown'; }
-  const body = await response.json().catch(() => null);
-  if (body?.id !== record.id) return 'dead';
-  return response.ok ? 'ready' : body.closing ? 'stopping' : 'unknown';
+    body = await response.json().catch(() => null);
+  } catch (error) {
+    if (!daemonRunning(record)) return 'dead';
+    // The daemon closes its port last, after cleanup.
+    return error.cause?.code === 'ECONNREFUSED' ? 'dead' : 'unknown';
+  }
+  if (body?.id === record.id) return response.ok ? 'ready' : body.closing ? 'stopping' : 'unknown';
+  // Something else answers on the port, so the daemon has closed it (or died).
+  return 'dead';
 }
 const healthy = async record => await probe(record) === 'ready';
 
 /** Deletes what a dead session left behind (after a crash or SIGKILL). */
 function reap(record, dir = sessionDir()) {
-  if (record.work && dirname(resolve(record.work)) === resolve(dir)) rmSync(record.work, { recursive: true, force: true });
+  // The path comes from the id and the daemon's naming, never from the record's `work` field.
+  if (typeof record.id === 'string' && ID.test(record.id)) rmSync(join(dir, `work-${record.id}`), { recursive: true, force: true });
   if (readRecord(dir)?.id === record.id) rmSync(join(dir, 'session.json'), { force: true });
 }
 
@@ -155,18 +165,20 @@ export async function start({ headed = false } = {}) {
 /** Sends one command. Resolves to its result; rejects with the driver's error message. */
 export async function send(cmd, ...args) {
   const record = await current() ?? await start();
-  let response;
+  let response, text;
   try {
     response = await fetch(`http://127.0.0.1:${record.port}/`, {
       method: 'POST',
       headers: { ...authHeaders(record), 'content-type': 'application/json' },
       body: JSON.stringify({ cmd, args: args.map(String) }),
     });
+    text = await response.text();
   } catch (error) {
     // Not retried: the command may already have run.
     throw new Error(`lost the session while sending "${cmd}" (${error.cause?.code ?? error.message}); it may or may not have run`);
   }
-  const reply = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
+  let reply;
+  try { reply = JSON.parse(text); } catch { reply = { ok: false, error: `HTTP ${response.status}: ${text.slice(0, 200)}` }; }
   if (!reply.ok) throw new Error(reply.error);
   return reply.result;
 }
