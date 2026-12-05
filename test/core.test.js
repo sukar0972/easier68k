@@ -106,6 +106,13 @@ test('S-record formats round-trip, preserve zero entry, and reject entry truncat
   assert.throws(() => toSRecord(Uint8Array.of(1), 0, 0x10000, 'S1'), /Entry/);
 });
 
+test('S-records are uppercase hex, including the byte count', () => {
+  // 10 data bytes + 2 address + checksum = $0D, which used to come out as "0d".
+  const lines = toSRecord(new Uint8Array(10), 0x1000, 0x1000, 'S1').split(/\r?\n/).filter(Boolean);
+  assert.ok(lines.some(line => line.startsWith('S10D1000')), lines.join('\n'));
+  for (const line of lines) assert.match(line, /^S[0-9][0-9A-F]+$/);
+});
+
 test('export ranges crop and pad consistently across split formats', () => {
   const bytes = Uint8Array.of(1, 2, 3, 4, 5);
   assert.deepEqual([...outputBytes(bytes, 0x1000, 0xfff, 0x1005)], [0, 1, 2, 3, 4, 5, 0]);

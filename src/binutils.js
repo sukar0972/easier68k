@@ -66,7 +66,7 @@ export function toSRecord(data, baseAddress = 0, entryPoint = baseAddress, forma
     for (let i = addressWidth - 1; i >= 0; i--) fields.push((address >>> (i * 8)) & 0xff);
     const count = addressWidth + bytes.length + 1;
     const checksum = (~(count + fields.reduce((a, b) => a + b, 0) + bytes.reduce((a, b) => a + b, 0))) & 0xff;
-    return `S${recordType}${count.toString(16).padStart(2, '0')}${[...fields, ...bytes, checksum].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    return `S${recordType}${[count, ...fields, ...bytes, checksum].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
   };
   const headerBytes = [...new TextEncoder().encode(header)].slice(0, width === 2 ? 250 : 240);
   const lines = [make(0, 0, headerBytes, 2)];
