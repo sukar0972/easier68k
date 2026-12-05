@@ -31,9 +31,11 @@ export async function serveApp(workDir, { cloudLatencyMs = Number(process.env.FA
   workDir = resolve(workDir);
   // Vite keeps variables already in process.env over .env files, so this wins over .env.local.
   // Any non-empty key turns sign-in on; the fake Clerk never reads it.
+  const key = process.env.VITE_CLERK_PUBLISHABLE_KEY;
   process.env.VITE_CLERK_PUBLISHABLE_KEY = 'pk_test_fake';
   const { build } = await import('vite');
-  await build({ root, logLevel: 'error', plugins: [swapClerk], build: { outDir: join(workDir, 'dist'), emptyOutDir: true } });
+  try { await build({ root, logLevel: 'error', plugins: [swapClerk], build: { outDir: join(workDir, 'dist'), emptyOutDir: true } }); }
+  finally { if (key === undefined) delete process.env.VITE_CLERK_PUBLISHABLE_KEY; else process.env.VITE_CLERK_PUBLISHABLE_KEY = key; }
   // server.js serves ./dist relative to the working directory at import time.
   const previous = process.cwd();
   process.chdir(workDir);

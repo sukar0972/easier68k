@@ -168,7 +168,7 @@ export const ACTIONS = {
       for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) { const value = check(); if (value) return value; }
       return check();
     };
-    const result = { kind, arg: arg ?? null, file: null, ok: false, text: null, status: null };
+    const result = { kind, arg: arg ?? null, file: null, ok: false, attempted: false, text: null, status: null };
     window.__cloudAction = result;
     const realConfirm = window.confirm;
     window.confirm = () => true;
@@ -198,6 +198,7 @@ export const ACTIONS = {
         result.file = active();
         result.text = document.querySelector("#source-editor")?.value ?? null;
         if (save.disabled || result.text === null) { dialog.close(); return; }
+        result.attempted = true;
         save.click();
         await until(() => idle() && /^Saved |failed|changed|unavailable|Sign in|Reopen|Replace/i.test(panelStatus() ?? ""), 5000);
         result.status = panelStatus();
@@ -230,6 +231,7 @@ export const ACTIONS = {
         const open = row && [...row.querySelectorAll("button")].find(b => b.textContent === "Open");
         result.file = name;
         if (!open) { dialog.close(); return; }
+        result.attempted = true;
         open.click();
         await until(() => !panel() || (idle() && panelStatus()), 5000);
         if (panel()) { result.status = panelStatus(); dialog.close(); return; }
@@ -311,7 +313,12 @@ export const READERS = {
         [...d.querySelectorAll("#sim-content .empty-state h2")].some(h => h.textContent === "No breakpoints")
         ? d.querySelectorAll("#sim-content .breakpoint-row").length : null,
       // Account and cloud (test build: test/ide/fake-clerk.js and fake-cloud.js).
-      accountControls: [...d.querySelectorAll(".account-controls > button")].map(b => b.textContent ?? ""),
+      accountControls: (() => {
+        const el = d.querySelector(".account-controls");
+        if (!el) return [];
+        const buttons = [...el.querySelectorAll(":scope > button")].map(b => b.textContent ?? "");
+        return buttons.length ? buttons : el.textContent ? [el.textContent] : [];
+      })(),
       signedOutButton: !!d.querySelector("[data-fake-sign-out]"),
       cloudUser: (() => { try { return JSON.parse(window.localStorage.getItem("fake-clerk:session") || "null")?.user ?? null; } catch { return null; } })(),
       cloudLoaded: !!window.__fakeCloud,

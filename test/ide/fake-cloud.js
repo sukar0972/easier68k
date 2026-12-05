@@ -15,7 +15,8 @@ const authenticate = async request =>
 
 /** latencyMs: each API reply is delayed by a random 0..latencyMs, to give concurrent saves room to race. */
 export function createFakeCloud({ latencyMs = 0 } = {}) {
-  let database, objects, stats;
+  let database, objects, stats, env, seq = 0;
+  // A reset makes a new store; a request delayed across it keeps writing to the old one.
   function reset() {
     database?.close();
     database = new DatabaseSync(':memory:');
@@ -23,9 +24,9 @@ export function createFakeCloud({ latencyMs = 0 } = {}) {
       database.exec(readFileSync(new URL(file, migrations), 'utf8'));
     objects = new Map();
     stats = { conflicts: 0, writes: 0 };
+    env = storeEnv(database, objects);
   }
-  reset();
-  const env = {
+  const storeEnv = (database, objects) => ({
     CLERK_ISSUER: 'https://fake-clerk.invalid',
     DB: {
       prepare: sql => ({
@@ -41,16 +42,18 @@ export function createFakeCloud({ latencyMs = 0 } = {}) {
       get: async key => objects.has(key) ? { json: async () => JSON.parse(objects.get(key)) } : null,
       delete: async key => { objects.delete(key); },
     },
-  };
+  });
+  reset();
 
   function snapshot() {
     const owners = {};
     for (const { owner_id, name, content } of database.prepare('SELECT owner_id, name, content FROM source_files ORDER BY name').all())
       (owners[owner_id] ??= {})[name] = content;
-    return { owners, ...stats };
+    // seq orders snapshots by when the server took them.
+    return { owners, ...stats, seq: ++seq };
   }
 
-  async function api(request) {
+  async function api(request, env) {
     const path = new URL(request.url).pathname;
     // Mirrors the Worker's own routing in worker/index.js.
     if (path === '/api/files' && request.method !== 'GET') return Response.json({ error: 'Method not allowed.' }, { status: 405 });
@@ -70,10 +73,12 @@ export function createFakeCloud({ latencyMs = 0 } = {}) {
     if (url.pathname !== '/api/files' && !url.pathname.startsWith('/api/files/')) return false;
     const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : Readable.toWeb(req);
     const request = new Request(url, { method: req.method, headers: req.headers, body, duplex: 'half' });
+    const store = env, counts = stats;
     if (latencyMs) await new Promise(done => setTimeout(done, Math.random() * latencyMs));
-    const response = await api(request);
-    if (response.status === 409) stats.conflicts++;
-    if (req.method === 'PUT' && response.ok) stats.writes++;
+    if (store !== env) { await send(Response.json({ error: 'Cloud storage was reset.' }, { status: 503 })); return true; }
+    const response = await api(request, store);
+    if (response.status === 409) counts.conflicts++;
+    if (req.method === 'PUT' && response.ok) counts.writes++;
     await send(response);
     return true;
   }

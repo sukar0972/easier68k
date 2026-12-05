@@ -8,13 +8,11 @@ export const USERS = { user_ada: 'Ada', user_grace: 'Grace' };
 const KEY = 'fake-clerk:session';
 
 const realFetch = window.fetch.bind(window);
-let requested = 0, applied = 0;
 async function refreshCloud() {
-  const id = ++requested;
   try {
-    const snapshot = await (await realFetch('/__fake-cloud')).json();
-    // Overlapping refreshes: keep the one that was asked for last.
-    if (id > applied) { applied = id; window.__fakeCloud = snapshot; }
+    const snapshot = await (await realFetch('/__fake-cloud', { cache: 'no-store' })).json();
+    // Overlapping refreshes: keep the one the server took last.
+    if (!(window.__fakeCloud?.seq > snapshot.seq)) window.__fakeCloud = snapshot;
   } catch { /* the next reply retries */ }
 }
 window.fetch = async (input, init) => {

@@ -103,10 +103,13 @@ export const editorSurvivesReload = always(now(() => {
 /** Reload resets the run: zero executed, empty trace, not running. */
 export const reloadResetsRun = always(now(() => {
   if (!ide.current.simTab || !ide.current.reloadEnabled) return true;
+  const status = ide.current.status;
   return next(() => {
     if (!lastCustom("sim", "reload")) return true;
     const c = ide.current;
-    return c.executed === 0 && c.simStatus !== "Running" && c.simStatus !== "No program loaded" &&
+    // An async change that landed in the same step (e.g. a cloud Open) may unload the program.
+    const unloaded = c.simStatus === "No program loaded" && c.status !== status;
+    return c.executed === 0 && c.simStatus !== "Running" && (c.simStatus !== "No program loaded" || unloaded) &&
       (!c.traceView || c.traceRows === 0);
   });
 }));
@@ -183,10 +186,22 @@ const lastCloud = (kind: string) => lastCustom("cloud", kind) && ide.current.clo
 /** Signed in shows Cloud files and the user button; signed out shows Sign in / Sign up. */
 export const accountControlsMatchSession = always(() => {
   const c = ide.current;
-  if (!c.ready || !c.accountControls.length || c.accountControls[0] === "Sign-in unavailable") return true;
+  // The fake Clerk never fails unless a test asks it to, so "Sign-in unavailable" is a failure here.
+  if (!c.ready || !c.accountControls.length) return true;
   return c.cloudUser
     ? c.accountControls.join() === "Cloud files" && c.signedOutButton
     : c.accountControls.join() === "Sign in,Sign up" && !c.signedOutButton;
+});
+
+/** The sign-in controls appear within 5 s of the app being ready. */
+export const accountControlsAppear = always(now(() =>
+  !ide.current.ready || ide.current.accountControls.length > 0 ||
+  eventually(() => ide.current.accountControls.length > 0 || !ide.current.ready).within(5, "seconds")));
+
+/** A cloud Save or Open that was clicked succeeds: one tab, one user, a healthy server. */
+export const cloudActionsSucceed = always(() => {
+  const a = ide.current.cloudAction;
+  return !(lastCloud("save") || lastCloud("open") || lastCloud("burst")) || !a?.attempted || a.ok;
 });
 
 /** A cloud save that reports success stored exactly the editor's text. */
@@ -222,7 +237,7 @@ const sameCloud = (owners: any) => {
   for (const user of new Set([...Object.keys(now), ...Object.keys(before)])) {
     const a = before[user] ?? {}, b = now[user] ?? {};
     for (const file of new Set([...Object.keys(a), ...Object.keys(b)]))
-      if (a[file] !== b[file] && !(file in a && b[file] === ide.current.storedSources[file])) return false;
+      if (a[file] !== b[file] && !(file in a && file in b && b[file] === ide.current.storedSources[file])) return false;
   }
   return true;
 };

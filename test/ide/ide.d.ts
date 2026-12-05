@@ -29,7 +29,7 @@ export type IdeState = {
   memoryMismatch: string[];
   accountControls: string[]; signedOutButton: boolean; cloudUser: string | null; cloudLoaded: boolean;
   cloudOwners: Record<string, Record<string, string>> | null; cloudConflicts: number;
-  cloudAction: { kind: string; arg: string | null; file: string | null; ok: boolean; text: string | null; status: string | null } | null;
+  cloudAction: { kind: string; arg: string | null; file: string | null; ok: boolean; attempted: boolean; text: string | null; status: string | null } | null;
 };
 export declare const READERS: {
   ide: (document: Document, window: Window) => IdeState;
