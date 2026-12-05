@@ -11,6 +11,7 @@ import {
   weighted,
 } from "@antithesishq/bombadil/browser";
 import { clicks, inputs, scroll } from "@antithesishq/bombadil/browser/defaults/actions";
+import { ACTIONS, PROGRAMS, READERS, TOKENS } from "../ide/ide.js";
 
 // Built-in properties: uncaught exceptions, unhandled rejections, console errors, HTTP errors.
 export * from "@antithesishq/bombadil/browser/defaults/properties";
@@ -19,68 +20,7 @@ export * from "@antithesishq/bombadil/browser/defaults/properties";
 // State extracted from the DOM after every action.
 // ---------------------------------------------------------------------------
 
-const text = (s: { document: Document }, sel: string) =>
-  s.document.querySelector(sel)?.textContent?.trim() ?? null;
-
-const ide = extract(s => {
-  const d = s.document;
-  const editor = d.querySelector<HTMLTextAreaElement>("#source-editor");
-  let stored: { activeFile?: string; project?: { files?: Record<string, string> } } = {};
-  let storedOk = true;
-  try { stored = JSON.parse(s.window.localStorage.getItem("web68k-studio-v1") || "{}"); }
-  catch { storedOk = false; }
-  const executed = Number((text(s, "#executed") ?? "0").replace(/[^\d]/g, ""));
-  return {
-    ready: !!d.querySelector(".appbar"),
-    editorTab: !!d.querySelector(".editor-view.visible"),
-    simTab: !!d.querySelector(".simulator-view.visible"),
-    startupError: !!d.querySelector(".startup-error"),
-    editor: editor ? editor.value : null,
-    autosaveLabel: text(s, ".autosave"),
-    storedOk,
-    storedActive: stored.activeFile ?? null,
-    storedText: stored.activeFile != null ? stored.project?.files?.[stored.activeFile] ?? null : null,
-    activeFileLabel: text(s, ".active-file"),
-    activeTreeFiles: [...d.querySelectorAll<HTMLElement>(".tree-file.active")].map(f => f.dataset.file ?? ""),
-    treeFiles: [...d.querySelectorAll<HTMLElement>(".tree-file[data-file]")].map(f => f.dataset.file ?? ""),
-    storedFiles: Object.keys(stored.project?.files ?? {}),
-    storedBreakpoints: Array.isArray((stored as any).breakpoints) ? (stored as any).breakpoints as string[] : [],
-    storedLineCounts: Object.fromEntries(Object.entries(stored.project?.files ?? {}).map(([k, v]) => [k, v.split("\n").length])),
-    simPc: text(s, "#sim-pc"),
-    cpuPc: text(s, "#cpu-pc"),
-    simStatus: text(s, "#sim-status"),
-    runButton: text(s, ".run-button"),
-    runDisabled: d.querySelector<HTMLButtonElement>(".run-button")?.disabled ?? null,
-    reloadEnabled: d.querySelector<HTMLButtonElement>('[data-action="reload"]')?.disabled === false,
-    stepEnabled: d.querySelector<HTMLButtonElement>('[data-action="step-into"]')?.disabled === false,
-    undoEnabled: d.querySelector<HTMLButtonElement>('[data-action="undo"]')?.disabled === false,
-    executed,
-    traceRows: d.querySelectorAll(".trace-row").length,
-    console: d.querySelector("#sim-console")?.textContent ?? "",
-    terminalInput: !!d.querySelector("#terminal-input"),
-    diagnostics: [...d.querySelectorAll(".problems .diag-message")].map(m => m.textContent ?? ""),
-    traceView: !!d.querySelector(".trace-table, .trace-empty"),
-    registers: [...d.querySelectorAll(".register-cell b")].map(b => b.textContent ?? ""),
-    sr: text(s, "#sr-value"),
-    problemBadge: Number(text(s, ".dock-tabs button span") ?? "0"),
-    problemErrors: d.querySelectorAll(".problems .diagnostic.error").length,
-    statusSourceCount: Number([...d.querySelectorAll(".status-right span")].map(x => x.textContent ?? "")
-      .find(t => t.endsWith("source files"))?.match(/^(\d+)/)?.[1] ?? "-1"),
-    treeSourceCount: d.querySelectorAll(".tree-file[data-file]").length,
-    breakpointBadge: Number(text(s, '.sim-tabs [data-simview="breakpoints"] span') ?? "0"),
-    breakpointRows: d.querySelector("#sim-content .breakpoint-table") ||
-      [...d.querySelectorAll("#sim-content .empty-state h2")].some(h => h.textContent === "No breakpoints")
-      ? d.querySelectorAll("#sim-content .breakpoint-row").length : null,
-    // Hex byte inputs vs. the ASCII column in the memory view. Skip the byte being edited.
-    memoryMismatch: [...d.querySelectorAll<HTMLInputElement>(".memory-byte")].filter(input => {
-      if (input === d.activeElement) return false;
-      const span = d.querySelector(`.memory-ascii span[data-address="${input.dataset.address}"]`);
-      const b = parseInt(input.value, 16);
-      const expected = b >= 32 && b < 127 ? String.fromCharCode(b) : ".";
-      return !span || span.textContent !== expected;
-    }).map(i => i.dataset.address ?? ""),
-  };
-});
+const ide = extract(s => READERS.ide(s.document, s.window));
 
 const last = extract(s => s.lastAction as any);
 const lastCustom = (name: string, arg?: string) => {
@@ -233,142 +173,15 @@ export const waitingForInputHasPrompt = always(() =>
 // Actions
 // ---------------------------------------------------------------------------
 
-// Programs are line arrays: Bombadil 0.8.0's spec transpiler re-indents the
-// continuation lines of multi-line template literals, which breaks 68k labels.
-const PROGRAMS: Record<string, string> = {
-  hello: [
-    "* hello",
-    "        ORG     $1000",
-    "START   LEA     MESSAGE,A1",
-    "        MOVEQ   #13,D0",
-    "        TRAP    #15",
-    "        SIMHALT",
-    "MESSAGE DC.B    'Hello, world!',0",
-    "        END     START",
-  ].join("\n"),
-  subroutine: [
-    "        ORG     $1000",
-    "START   MOVE.L  #5,D1",
-    "LOOP    BSR     INC",
-    "        SUBQ.L  #1,D1",
-    "        BNE     LOOP",
-    "        LEA     MSG,A1",
-    "        MOVE.B  #14,D0",
-    "        TRAP    #15",
-    "        SIMHALT",
-    "INC     ADDQ.L  #1,D2",
-    "        MOVE.L  D2,-(SP)",
-    "        MOVE.L  (SP)+,D3",
-    "        RTS",
-    "MSG     DC.B    'done',0",
-    "        END     START",
-  ].join("\n"),
-  input: [
-    "        ORG     $1000",
-    "START   MOVE.B  #4,D0",
-    "        TRAP    #15",
-    "        MOVE.B  #3,D0",
-    "        TRAP    #15",
-    "        SIMHALT",
-    "        END     START",
-  ].join("\n"),
-  divzero: [
-    "        ORG     $1000",
-    "START   MOVEQ   #0,D1",
-    "        MOVE.L  #10,D0",
-    "        DIVU    D1,D0",
-    "        SIMHALT",
-    "        END     START",
-  ].join("\n"),
-  spin: [
-    "        ORG     $1000",
-    "START   ADDQ.L  #1,D0",
-    "        BRA     START",
-    "        END     START",
-  ].join("\n"),
-  memory: [
-    "        ORG     $1000",
-    "START   LEA     BUF,A0",
-    "        MOVE.L  #$41424344,(A0)+",
-    "        MOVE.W  #$7F20,(A0)+",
-    "        MOVE.B  #$FF,(A0)",
-    "        SIMHALT",
-    "BUF     DS.B    16",
-    "        END     START",
-  ].join("\n"),
-  broken: [
-    "        ORG     $1000",
-    "START   MOVE.Q  D0",
-    "        BRA     NOWHERE",
-    "        END     START",
-  ].join("\n"),
-};
-
-const loadProgram = registerCustomAction("load", async (document, _window, source: string) => {
-  const editor = document.querySelector<HTMLTextAreaElement>("#source-editor");
-  if (!editor) return;
-  editor.value = source;
-  editor.dispatchEvent(new Event("input", { bubbles: true }));
-});
-
-const key = registerCustomAction("key", async (document, _window, name: string) => {
-  // Real key events target the focused element (or body), never the document itself.
-  const target = document.activeElement ?? document.body;
-  target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
-});
-
-const sim = registerCustomAction("sim", async (document, _window, action: string) => {
-  const button = document.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
-  if (button && !button.disabled) button.click();
-});
-
-const simView = registerCustomAction("view", async (document, _window, view: string) => {
-  document.querySelector<HTMLElement>(`[data-tab="simulator"]`)?.click();
-  document.querySelector<HTMLElement>(`[data-simview="${view}"]`)?.click();
-});
-
-// Mutate the current source: random line edits plus 68k-flavoured tokens, to fuzz the assembler.
-const TOKENS = [
-  "MOVE.L", "MOVE.B", "MOVEM.L D0-D7/A0-A6,-(SP)", "LEA", "DIVS #0,D0", "DIVU D1,D0", "TRAP #15", "BRA *",
-  "#$FFFFFFFF", "(A7)+", "-(A0)", "$FFFFFF", "DC.L", "DC.B 'x',0", "DS.B -1", "DS.W 0", "ORG $FFFFFE",
-  "EQU", "SET", "REG D0-D7", "MACRO", "ENDM", "REPT 3", "ENDR", "IFEQ 0", "ENDC", "INCLUDE 'NOPE.X68'",
-  "INCBIN 'NOPE.BIN'", "OPT", "SECTION", "*", ";", ",", "(", ")", "\\1", "END", "SIMHALT", "RTE", "STOP #$2700",
-  "ILLEGAL", "CHK #1,D0", "BFEXTU D0{0:8},D1", "MULS.L D0,D1", "X:", "LABEL_THAT_IS_VERY_LONG_INDEED", ".W", ".Q",
-];
-const mutate = registerCustomAction("mutate", async (document, _window, kind: string, n: number, token: string) => {
-  const editor = document.querySelector<HTMLTextAreaElement>("#source-editor");
-  if (!editor) return;
-  const lines = editor.value.split("\n");
-  const i = n % Math.max(1, lines.length);
-  if (kind === "delete") lines.splice(i, 1);
-  else if (kind === "duplicate") lines.splice(i, 0, lines[i] ?? "");
-  else if (kind === "swap" && lines.length > 1) { const j = (i + 1) % lines.length; [lines[i], lines[j]] = [lines[j], lines[i]]; }
-  else if (kind === "insert") lines.splice(i, 0, (n % 2 ? "        " : "") + token);
-  else if (kind === "append") lines[i] = (lines[i] ?? "") + " " + token;
-  editor.value = lines.join("\n");
-  editor.dispatchEvent(new Event("input", { bubbles: true }));
-});
-
-const answer = registerCustomAction("answer", async (document, _window, text: string) => {
-  const input = document.querySelector<HTMLInputElement>("#terminal-input");
-  if (!input) return;
-  input.value = text;
-  input.form?.requestSubmit();
-});
-
-// File commands use prompt()/confirm(), which Bombadil auto-dismisses. Answer them like a user would.
-const fileCommand = registerCustomAction("file", async (document, window, cmd: string, reply: string) => {
-  const w = window as any;
-  const realPrompt = w.prompt, realConfirm = w.confirm;
-  w.prompt = () => reply;
-  w.confirm = () => reply !== "no";
-  try { document.querySelector<HTMLElement>(`[data-command="${cmd}"]`)?.click(); }
-  finally { w.prompt = realPrompt; w.confirm = realConfirm; }
-});
-const switchFile = registerCustomAction("switch", async (document, _window, n: number) => {
-  const files = [...document.querySelectorAll<HTMLElement>(".tree-file[data-file]")];
-  files[n % Math.max(1, files.length)]?.click();
-});
+// The in-page actions live in test/ide/ide.js, shared with the `drive` CLI.
+const loadProgram = registerCustomAction("load", ACTIONS.load);
+const key = registerCustomAction("key", ACTIONS.key);
+const sim = registerCustomAction("sim", ACTIONS.sim);
+const simView = registerCustomAction("view", ACTIONS.view);
+const mutate = registerCustomAction("mutate", ACTIONS.mutate);
+const answer = registerCustomAction("answer", ACTIONS.answer);
+const fileCommand = registerCustomAction("file", ACTIONS.file);
+const switchFile = registerCustomAction("switch", ACTIONS.switch);
 
 const ready = () => ide.current.ready;
 const simReady = () => ide.current.ready && ide.current.runDisabled === false;

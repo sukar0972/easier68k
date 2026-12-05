@@ -1,0 +1,823 @@
+// npm run test:features: drives the features in FEATURES.md through a `drive` session,
+// checks each "Works" line, and saves a screenshot to test/driver/evidence/.
+// Sign-in and cloud files are not driven: the driver build has no Clerk.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import { request } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { send, start, stop } from './client.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const evidence = join(here, 'evidence');
+const programs = join(here, 'programs');
+const scratch = mkdtempSync(join(tmpdir(), 'easier68k-features-'));
+// A private session, so a developer's own `drive` session is left alone.
+process.env.DRIVE_SESSION = join(scratch, 'session');
+
+const d = (cmd, ...args) => send(cmd, ...args);
+const state = () => d('read', 'state');
+const evalPage = js => d('eval', js);
+const program = name => join(programs, name);
+const toast = async () => (await d('read', 'status')).toast;
+const editorLine = n => d('read', 'editor').then(text => text.split('\n')[n - 1]);
+
+/** Runs `action` and returns the download it starts. */
+async function download(action) {
+  const before = (await d('read', 'downloads')).length;
+  await action();
+  return d('wait', 'download', before);
+}
+
+/** One FEATURES.md block: fresh profile, steps, checks, screenshot (also on failure). */
+function feature(name, steps, options = {}) {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  test(name, options, async () => {
+    await d('reset');
+    try { await steps(); await d('screenshot', join(evidence, `${slug}.png`)); }
+    catch (error) { await d('screenshot', join(evidence, `${slug}.FAILED.png`)).catch(() => {}); throw error; }
+  });
+}
+
+/** Load a sample or program file, assemble with F9, and open the Simulator tab. */
+async function assembled(source) {
+  await d('load', source);
+  await d('press', 'F9');
+  assert.match((await state()).status, /^Assembled/);
+  await d('click', 'Simulator');
+}
+const waitStatus = (text, ms = 15000) => d('wait', '#sim-status', text, ms);
+const dataFile = (name, bytes) => { const path = join(scratch, name); writeFileSync(path, bytes); return path; };
+
+before(async () => {
+  rmSync(evidence, { recursive: true, force: true });
+  mkdirSync(evidence, { recursive: true });
+  await start();
+});
+after(async () => { await stop(); rmSync(scratch, { recursive: true, force: true }); });
+
+// --- The CLI itself -----------------------------------------------------------
+
+test('drive CLI', () => {
+  const cli = (...args) => spawnSync(process.execPath, [join(here, 'drive.js'), ...args], { encoding: 'utf8', env: process.env });
+  const status = cli('status');
+  assert.equal(status.status, 0);
+  assert.match(status.stdout, /^running: http:\/\/127\.0\.0\.1:\d+\/app\//);
+  const read = cli('read', 'status');
+  assert.equal(read.status, 0);
+  assert.equal(JSON.parse(read.stdout).autosave.length > 0, true);
+  const bad = cli('frobnicate');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /^drive: Unknown command frobnicate/);
+  const help = cli('help');
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /usage: npm run drive/);
+});
+
+test('drive session: auth, UTF-8, timeouts and teardown', async () => {
+  // A second, throwaway session with a 1 s command deadline and a 1.5 s teardown.
+  const env = { ...process.env, DRIVE_SESSION: join(scratch, 'session-2'), DRIVE_DEADLINE_MS: '1000', DRIVE_TEARDOWN_DELAY_MS: '1500' };
+  const cli = (...args) => new Promise(done => execFile(process.execPath, [join(here, 'drive.js'), ...args], { env },
+    (error, stdout, stderr) => done({ status: error ? error.code : 0, stdout, stderr })));
+  try {
+    const started = await cli('start');
+    assert.equal(started.status, 0, started.stderr);
+    let record = JSON.parse(readFileSync(join(env.DRIVE_SESSION, 'session.json'), 'utf8'));
+    assert.ok(existsSync(record.work));
+    const call = (path, chunks, headers = {}) => new Promise((done, fail) => {
+      const req = request({ host: '127.0.0.1', port: record.port, path, method: chunks ? 'POST' : 'GET', headers }, res => {
+        const parts = []; res.on('data', c => parts.push(c)); res.on('end', () => done({ status: res.statusCode, body: JSON.parse(Buffer.concat(parts)) }));
+      });
+      req.on('error', fail);
+      for (const chunk of chunks ?? []) req.write(chunk);
+      req.end();
+    });
+    const auth = { authorization: `Bearer ${record.token}`, 'content-type': 'application/json' };
+
+    // Requests without the token are refused.
+    assert.equal((await call('/health')).status, 401);
+    assert.equal((await call('/', [JSON.stringify({ cmd: 'info', args: [] })], { 'content-type': 'application/json' })).status, 401);
+
+    // A UTF-8 character split across two body chunks arrives intact.
+    const body = Buffer.from(JSON.stringify({ cmd: 'eval', args: ["'café'"] }));
+    const split = body.indexOf(Buffer.from('é')) + 1;
+    assert.deepEqual((await call('/', [body.subarray(0, split), body.subarray(split)], auth)).body, { ok: true, result: 'café' });
+
+    // A command that outlives its deadline keeps the session: the next command waits for it.
+    const slow = cli('eval', "new Promise(done => setTimeout(() => { localStorage.setItem('late', 'yes'); done(1); }, 2500))");
+    await new Promise(done => setTimeout(done, 400));
+    const after = cli('eval', "localStorage.getItem('late')");
+    const [timedOut, next] = await Promise.all([slow, after]);
+    assert.equal(timedOut.status, 1);
+    assert.match(timedOut.stderr, /timed out after 1000 ms and is still running/);
+    assert.equal(next.status, 1, 'queued past its own deadline, so it never ran');
+    assert.match(next.stderr, /waiting for eval; it did not run/);
+    await new Promise(done => setTimeout(done, 2500));
+    assert.equal((await cli('eval', "localStorage.getItem('late')")).stdout.trim(), 'yes');
+
+    // `stop` returns only after the browser, server and work directory are gone, and so
+    // does a second `stop` that arrives while the first one's teardown is under way.
+    const gone = () => !existsSync(record.work) && !existsSync(join(env.DRIVE_SESSION, 'session.json'));
+    const first = cli('stop').then(result => ({ ...result, gone: gone() }));
+    while ((await call('/health', null, auth)).status !== 503) await new Promise(done => setTimeout(done, 20));
+    const second = await cli('stop').then(result => ({ ...result, gone: gone() }));
+    for (const result of [await first, second]) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), 'stopped');
+      assert.ok(result.gone, 'cleanup finished before "stopped"');
+    }
+    assert.equal((await cli('status')).stdout.trim(), 'no session');
+
+    // After a crash (SIGKILL), `stop` and `start` clean up what the daemon left behind.
+    assert.equal((await cli('start')).status, 0);
+    record = JSON.parse(readFileSync(join(env.DRIVE_SESSION, 'session.json'), 'utf8'));
+    process.kill(record.pid, 'SIGKILL');
+    const port = record.port, token = record.token;
+    while (await new Promise(done => request({ host: '127.0.0.1', port, path: '/health', headers: { authorization: `Bearer ${token}` } }, res => { res.resume(); done(true); }).on('error', () => done(false)).end())) await new Promise(done => setTimeout(done, 20));
+    // Cleanup follows the id, not the record's `work` field.
+    const keep = join(env.DRIVE_SESSION, 'keep');
+    mkdirSync(keep);
+    writeFileSync(join(env.DRIVE_SESSION, 'session.json'), JSON.stringify({ ...record, work: keep }));
+    assert.equal((await cli('stop')).stdout.trim(), 'no session');
+    assert.ok(gone(), 'leftovers of the killed session removed');
+    assert.ok(existsSync(keep), 'a directory the record merely names is kept');
+  } finally {
+    // Never leave this session running, even after a failed assertion.
+    if (existsSync(join(env.DRIVE_SESSION, 'session.json'))) await cli('stop');
+  }
+});
+
+// --- Start and layout -------------------------------------------------------
+
+feature('App startup', async () => {
+  const s = await state();
+  assert.ok(s.ready && !s.startupError);
+  assert.equal(s.editor, readFileSync(join(here, '../../src/main.js'), 'utf8').match(/const DEMO = `([^`]*)`/)[1].replaceAll('\\n', '\n'));
+  assert.deepEqual(s.treeFiles, ['HELLO.X68']);
+  await d('open', '?help=quick');
+  assert.deepEqual(await d('read', 'text', '#dialog-title'), ['easier68k Workbench']);
+});
+
+feature('Project sidebar toggle', async () => {
+  const expanded = () => evalPage("document.querySelector('.sidebar-toggle').getAttribute('aria-expanded')");
+  const hidden = () => evalPage("document.querySelector('.app-body').classList.contains('sidebar-hidden')");
+  assert.equal(await expanded(), 'true');
+  await d('click', 'Hide project sidebar');
+  assert.equal(await hidden(), true);
+  assert.equal(await expanded(), 'false');
+  await d('reload');
+  assert.equal(await hidden(), true, 'choice persists');
+  await d('click', 'Show project sidebar');
+  assert.equal(await hidden(), false);
+  assert.equal(await expanded(), 'true');
+});
+
+// --- Editor -----------------------------------------------------------------
+
+feature('Source editor', async () => {
+  await d('click', 'css=#source-editor');
+  await d('press', 'ControlOrMeta+End');
+  await d('type', '\n* added');
+  await d('press', 'Tab');
+  const s = await state();
+  assert.ok(s.editor.endsWith('\n* added    '), 'typed text and Tab spaces');
+  assert.equal(await evalPage("document.querySelectorAll('#source-gutter .line-gutter').length"), s.editor.split('\n').length);
+  assert.match((await d('read', 'text', '#cursor-position'))[0], /^Ln 9, Col 12$/);
+  assert.match(s.activeFileLabel, /●$/);
+});
+
+feature('Find / Replace', async () => {
+  await d('load', 'subroutine');
+  await d('click', 'css=#source-editor');
+  await d('press', 'ControlOrMeta+f');
+  assert.deepEqual(await d('read', 'text', '#dialog-title'), ['Find in source']);
+  await d('fill', 'css=#find-query', 'BSR');
+  await d('click', 'Find next');
+  assert.equal(await evalPage("(e => e.value.slice(e.selectionStart, e.selectionEnd))(document.querySelector('#source-editor'))"), 'BSR');
+  const before = await d('read', 'editor');
+  assert.equal(before.split('D1').length - 1, 2);
+  await d('press', 'ControlOrMeta+h');
+  await d('fill', 'css=#find-query', 'D1');
+  await d('fill', 'css=#replace-query', 'D5');
+  await d('click', 'css=#replace-all');
+  await d('click', 'css=#dialog button[type=submit]');
+  assert.equal(await d('read', 'editor'), before.replaceAll('D1', 'D5'), 'every match replaced');
+});
+
+feature('Comment / Uncomment selection', async () => {
+  const before = (await d('read', 'editor')).split('\n');
+  // Select from the middle of line 3 to the middle of line 4.
+  await evalPage("(e => { const at = e.value.split('\\n').slice(0, 2).join('\\n').length + 5; e.focus(); e.setSelectionRange(at, at + 30); })(document.querySelector('#source-editor'))");
+  await d('click', 'Comment');
+  const commented = (await d('read', 'editor')).split('\n');
+  assert.deepEqual(commented.slice(2, 4), [`* ${before[2]}`, `* ${before[3]}`]);
+  assert.deepEqual(commented.slice(4), before.slice(4));
+  await d('click', 'Uncomment');
+  assert.deepEqual((await d('read', 'editor')).split('\n'), before);
+});
+
+feature('Undo / Redo / Select all', async () => {
+  await d('click', 'css=#source-editor');
+  await d('press', 'ControlOrMeta+End');
+  await d('type', 'X');
+  await d('click', 'Edit > Undo');
+  assert.ok(!(await d('read', 'editor')).endsWith('X'));
+  await d('click', 'Edit > Redo');
+  assert.ok((await d('read', 'editor')).endsWith('X'));
+  await d('click', 'Edit > Select all');
+  assert.equal(await evalPage("(e => e.selectionEnd - e.selectionStart === e.value.length)(document.querySelector('#source-editor'))"), true);
+});
+
+feature('Copy program / Paste at cursor', async () => {
+  const demo = await d('read', 'editor');
+  await d('click', 'Copy program');
+  assert.equal(await toast(), 'Program copied.');
+  assert.equal(await d('wait', 'clipboard', demo), demo);
+  await d('act', 'cursor', 1);
+  await d('click', 'Paste at cursor');
+  await d('wait', '#source-editor', demo + demo);
+  assert.equal(await d('read', 'editor'), demo + demo);
+});
+
+// --- Build ------------------------------------------------------------------
+
+feature('Assemble and Problems', async () => {
+  await d('press', 'F9');
+  assert.match((await state()).status, /^Assembled \d+ bytes/);
+  assert.equal((await state()).runDisabled, false);
+  await d('load', 'broken');
+  await d('press', 'F9');
+  const s = await state();
+  assert.ok(s.problemErrors > 0);
+  assert.equal(s.problemBadge, s.problemErrors);
+  assert.equal(s.runDisabled, true);
+  const line = Number(await evalPage("document.querySelector('.problems .diagnostic.error').dataset.line"));
+  await d('click', 'css=.problems .diagnostic.error');
+  assert.equal(await evalPage("(e => e.value.slice(0, e.selectionStart).split('\\n').length - 1)(document.querySelector('#source-editor'))"), line);
+});
+
+feature('Build dock: Listing / S-record / Symbols / Export', async () => {
+  await d('press', 'F9');
+  await d('click', 'Listing');
+  assert.match((await d('read', 'text', '#build-artifact'))[0], /00001000 .*START/);
+  assert.equal((await download(() => d('click', 'Export'))).name, 'HELLO.L68');
+  await d('click', 'S-record');
+  assert.match((await d('read', 'text', '#build-artifact'))[0], /^S0[\s\S]*\nS8/);
+  const srec = await download(() => d('click', 'Export'));
+  assert.equal(srec.name, 'HELLO.S68');
+  assert.equal(readFileSync(srec.path, 'utf8'), (await d('read', 'text', '#build-artifact'))[0]);
+  await d('click', 'Symbols');
+  assert.match((await d('read', 'text', '#build-artifact'))[0], /0000100E .*MESSAGE/);
+  assert.equal((await download(() => d('click', 'Export'))).name, 'HELLO.SYM');
+});
+
+feature('Assembler options', async () => {
+  await d('load', program('warning.X68'));
+  await d('press', 'F9');
+  assert.match((await d('read', 'text', '.problems .diagnostic.warning'))[0], /Origin value is odd/);
+  await d('click', 'Options > Assembler options...');
+  assert.deepEqual(await d('read', 'text', '#dialog-title'), ['Assembler options']);
+  await d('click', 'css=#show-warnings');
+  assert.equal((await d('read', 'storage')).prefs.showWarnings, false);
+  assert.deepEqual(await d('read', 'text', '.problems .diagnostic.warning'), [], 'warnings hidden');
+  await d('click', 'Close');
+  await d('press', 'F9');
+  await d('click', 'Options > 68020 assembly');
+  assert.equal(await toast(), '68020 assembly enabled');
+  assert.equal(await evalPage(`document.querySelector('[data-command="68020 assembly"]').getAttribute('aria-pressed')`), 'true');
+  assert.equal((await state()).runDisabled, true, 'assembly invalidated');
+  await d('click', 'Options > Enable exceptions');
+  assert.equal(await toast(), 'Exceptions enabled. Reassemble to apply.');
+});
+
+// --- Simulator --------------------------------------------------------------
+
+feature('Run / Pause', async () => {
+  assert.equal((await state()).runDisabled, true);
+  await assembled('spin');
+  await d('click', 'Run');
+  let s = await state();
+  assert.equal(s.simStatus, 'Running');
+  assert.equal(s.runButton, 'Pause');
+  await d('click', 'Pause');
+  s = await state();
+  assert.equal(s.simStatus, 'Paused');
+  assert.equal(s.runButton, 'Run');
+  assert.ok(s.executed > 0);
+  await d('click', 'Editor');
+  await assembled('hello');
+  await d('click', 'Run');
+  await waitStatus('SIMHALT');
+  assert.match(await d('read', 'console'), /Hello, world!/);
+});
+
+feature('Step over / Trace into / Run to cursor', async () => {
+  await assembled('subroutine');
+  await d('click', 'Trace into');
+  let s = await state();
+  assert.equal(s.executed, 1);
+  assert.notEqual(s.simPc, '$001000');
+  assert.match((await d('read', 'text', '.sim-code-row.pc-line code'))[0], /BSR\s+INC/);
+  await d('click', 'Step over');
+  assert.equal((await state()).executed, 6, 'BSR, three subroutine instructions and RTS');
+  assert.match((await d('read', 'text', '.sim-code-row.pc-line code'))[0], /SUBQ/);
+  await d('click', 'Editor');
+  await d('act', 'cursor', 6);
+  await d('click', 'Simulator');
+  await d('click', 'Run to cursor');
+  assert.match((await d('read', 'text', '.sim-code-row.pc-line code'))[0], /LEA\s+MSG/);
+  await d('click', 'Editor');
+  await d('act', 'cursor', 14);
+  await d('click', 'Simulator');
+  await d('click', 'Run to cursor');
+  assert.equal(await toast(), 'Choose a line containing an instruction.');
+});
+
+feature('Rewind', async () => {
+  await assembled('hello');
+  const before = await d('read', 'registers');
+  for (let i = 0; i < 3; i++) await d('click', 'Trace into');
+  assert.match(await d('read', 'console'), /Hello, world!/);
+  await d('act', 'view', 'trace');
+  assert.equal((await state()).traceRows, 3);
+  await d('click', 'Rewind');
+  let s = await state();
+  assert.doesNotMatch(s.console, /Hello, world!/, 'TRAP output undone');
+  assert.equal(s.traceRows, 2);
+  await d('click', 'Rewind');
+  await d('click', 'Rewind');
+  const after = await d('read', 'registers');
+  for (const reg of ['D0', 'D1', 'A1', 'A7', 'PC', 'SR']) assert.equal(after[reg], before[reg], reg);
+  s = await state();
+  assert.equal(s.executed, 0);
+  assert.equal(s.traceRows, 0);
+});
+
+feature('Reload program', async () => {
+  await assembled('hello');
+  await d('click', 'Run');
+  await waitStatus('SIMHALT');
+  await d('click', 'Reload');
+  const s = await state();
+  assert.match(s.console, /^Program reloaded\./);
+  assert.equal(s.executed, 0);
+  assert.equal(s.simPc, '$001000');
+  assert.notEqual(s.simStatus, 'Running');
+  await d('act', 'view', 'trace');
+  assert.equal((await state()).traceRows, 0);
+});
+
+feature('Auto trace and Trace log', async () => {
+  await d('click', 'Options > Simulator options...');
+  await d('fill', 'css=#pref-trace-delay', '200');
+  await d('click', 'Apply');
+  await assembled('subroutine');
+  for (let i = 0; i < 3; i++) await d('click', 'Trace into');
+  await d('act', 'view', 'trace');
+  assert.equal((await state()).traceRows, 3);
+  await d('click', 'Clear trace');
+  assert.equal((await state()).traceRows, 0);
+  await d('act', 'view', 'source');
+  await d('click', 'css=#auto-trace');
+  const started = Date.now();
+  await d('click', 'Run');
+  await waitStatus('SIMHALT', 30000);
+  const elapsed = Date.now() - started;
+  const s = await state();
+  assert.ok(elapsed >= (s.executed - 4) * 200 * 0.8, `${s.executed} steps took ${elapsed} ms at 200 ms each`);
+  await d('act', 'view', 'trace');
+  const steps = (await d('read', 'text', '.trace-row td:first-child')).map(Number);
+  assert.equal(steps[0], s.executed, 'newest first');
+  assert.deepEqual(steps, [...steps].sort((a, b) => b - a));
+});
+
+feature('Breakpoints', async () => {
+  await d('click', 'Toggle breakpoint at line 6');
+  await assembled('hello');
+  await d('click', 'Run');
+  assert.match(await d('read', 'console'), /Breakpoint at HELLO\.X68:6/);
+  assert.equal((await state()).simStatus, 'Paused');
+  assert.match((await d('read', 'text', '.sim-code-row.pc-line code'))[0], /SIMHALT/, 'stopped before the line');
+  await d('act', 'view', 'breakpoints');
+  let bp = await d('read', 'breakpoints');
+  assert.equal(bp.badge, 1);
+  assert.deepEqual(bp.rows, ['HELLO.X68 · 6 · SIMHALT']);
+  // Inserting a line above moves the breakpoint with its source line, and it persists.
+  await d('click', 'Editor');
+  await d('act', 'cursor', 1);
+  await d('type', '* moved\n');
+  assert.deepEqual((await d('read', 'breakpoints')).gutter, [7]);
+  await d('reload');
+  bp = await d('read', 'breakpoints');
+  assert.deepEqual([bp.stored, bp.gutter], [['HELLO.X68:6'], [7]]);
+  await d('press', 'F9'); // the Breakpoints tab lists them once a program is assembled
+  await d('act', 'view', 'breakpoints');
+  assert.deepEqual((await d('read', 'breakpoints')).rows, ['HELLO.X68 · 7 · SIMHALT']);
+  await d('click', 'Clear all');
+  bp = await d('read', 'breakpoints');
+  assert.deepEqual([bp.badge, bp.stored], [0, []]);
+});
+
+feature('CPU registers and flags', async () => {
+  await assembled('hello');
+  await d('click', 'Trace into');
+  const regs = await d('read', 'registers');
+  assert.equal(regs.A1, '0000100E');
+  assert.equal(regs.PC, (await state()).simPc);
+  assert.deepEqual(await evalPage("[...document.querySelectorAll('.register-cell.changed span')].map(s => s.textContent)"), ['A1']);
+  await d('dialog', 'accept', '1234');
+  await d('click', 'css=[data-edit-register="Data:0"]');
+  assert.equal((await d('read', 'registers')).D0, '00001234');
+  await d('click', 'Trace into'); // MOVEQ #13,D0
+  const after = await d('read', 'registers');
+  assert.equal(after.D0, '0000000D');
+  assert.deepEqual([after.flags.Z, after.flags.N], ['0', '0']);
+});
+
+feature('Memory view', async () => {
+  await assembled('hello');
+  assert.match((await d('read', 'memory', '1000', '1'))[0], /^001000: 43 F9 /);
+  assert.deepEqual((await state()).memoryMismatch, []);
+  await d('fill', 'css=.memory-byte[data-address="4096"]', '41');
+  await d('press', 'Tab');
+  assert.match((await d('read', 'memory', '1000', '1'))[0], /^001000: 41 F9 .*\|A/);
+  await d('fill', 'css=.memory-byte[data-address="4097"]', 'ZZ');
+  await d('press', 'Tab');
+  assert.equal(await toast(), 'Enter a hex byte from 00 to FF.');
+  assert.match((await d('read', 'memory', '1000', '1'))[0], /^001000: 41 F9 /, 'bad input restored');
+  for (const answer of ['2000', '4', 'AA']) await d('dialog', 'accept', answer);
+  await d('click', 'css=[data-action="mem-fill"]');
+  assert.match((await d('read', 'memory', '2000', '1'))[0], /^002000: AA AA AA AA FF /);
+  for (const answer of ['1000', '16']) await d('dialog', 'accept', answer);
+  const saved = await download(() => d('click', 'css=[data-action="mem-save"]'));
+  assert.deepEqual([saved.name, saved.bytes], ['memory-001000.bin', 16]);
+  assert.equal(readFileSync(saved.path)[0], 0x41);
+  await d('read', 'memory', '1000', '1');
+  await d('click', 'css=[data-action="mem-copy"]');
+  assert.match(await d('wait', 'clipboard', '001000  41 F9'), /^001000  41 F9/);
+});
+
+feature('Stack view', async () => {
+  await assembled('subroutine');
+  await d('click', 'Trace into');
+  await d('act', 'view', 'stack');
+  assert.equal((await d('read', 'text', '.stack-summary b'))[1], '0');
+  await d('click', 'Trace into'); // BSR
+  const [sp, frames] = await d('read', 'text', '.stack-summary b');
+  assert.equal(frames, '1');
+  assert.equal(sp, `$${(await d('read', 'registers')).A7.slice(2)}`);
+  assert.ok(await evalPage("!!document.querySelector('.sp-highlight')"));
+});
+
+feature('Symbol table', async () => {
+  await assembled('hello');
+  await d('act', 'view', 'symbols');
+  const rows = await evalPage("[...document.querySelectorAll('.symbol-row')].map(r => [...r.cells].map(c => c.textContent.trim()).join(' '))");
+  assert.ok(rows.includes('MESSAGE label 0000100E HELLO.X68:7'), rows.join(' | '));
+  assert.ok(rows.includes('START label 00001000 HELLO.X68:3'), rows.join(' | '));
+  await d('click', 'Copy table');
+  assert.match(await d('wait', 'clipboard', 'MESSAGE'), /0000100E .*MESSAGE/);
+});
+
+feature('Console and program input', async () => {
+  await assembled('input');
+  await d('click', 'Run');
+  await waitStatus('Waiting for input');
+  assert.equal((await state()).terminalInput, true);
+  await d('click', 'css=#terminal-input');
+  await d('type', '42');
+  await d('press', 'Enter');
+  await waitStatus('SIMHALT');
+  assert.match(await d('read', 'console'), /42\n42/, 'echoed input, then the number printed');
+  assert.equal((await download(() => d('click', 'Save log'))).name, 'sim68k.log');
+  await d('click', 'css=.sim-logbar [data-action="clear-console"]');
+  assert.equal(await d('read', 'console'), 'Program output and simulator messages appear here.');
+  const size = () => evalPage("parseInt(document.querySelector('#sim-console').style.fontSize)");
+  const disabled = which => evalPage(`document.querySelector('[data-action="console-font-${which}"]').disabled`);
+  for (let i = 0; i < 20 && !await disabled('smaller'); i++) await d('click', 'Decrease console font size');
+  assert.deepEqual([await size(), await disabled('smaller')], [9, true]);
+  for (let i = 0; i < 20 && !await disabled('larger'); i++) await d('click', 'Increase console font size');
+  assert.deepEqual([await size(), await disabled('larger')], [24, true]);
+  const height = () => evalPage("Number(document.querySelector('.console-resizer').getAttribute('aria-valuenow'))");
+  await evalPage("document.querySelector('.console-resizer').focus()");
+  const h = await height();
+  await d('press', 'ArrowUp');
+  assert.equal(await height(), h + 3);
+  await d('press', 'Home');
+  assert.equal(await height(), 12);
+  await d('press', 'End');
+  assert.equal(await height(), 60);
+});
+
+feature('Output window and graphics', async () => {
+  await assembled(program('graphics.X68'));
+  await d('click', 'Run');
+  await waitStatus('SIMHALT');
+  await d('act', 'view', 'output');
+  const pixels = () => evalPage("(c => [c.getImageData(50, 30, 1, 1).data.join(), c.getImageData(400, 300, 1, 1).data.join()])(document.querySelector('#graphics-canvas').getContext('2d'))");
+  const [inside, outside] = await pixels();
+  assert.notEqual(inside, outside, 'rectangle drawn');
+  await d('click', 'Clear graphics');
+  const [cleared, background] = await pixels();
+  assert.equal(cleared, background);
+  // ReadMouse: point at the canvas, then start the program from the keyboard so the pointer stays put.
+  await d('click', 'Editor');
+  await assembled(program('mouse.X68'));
+  await d('act', 'view', 'output');
+  await d('mouse', 'move', 'css=#graphics-canvas', '40', '30');
+  const [x, y] = await evalPage("(c => { const r = c.getBoundingClientRect(); return [Math.floor(40 * c.width / r.width), Math.floor(30 * c.height / r.height)]; })(document.querySelector('#graphics-canvas'))");
+  await d('press', 'F5');
+  await waitStatus('SIMHALT');
+  assert.equal((await d('read', 'registers')).D1, ((y << 16) | x).toString(16).toUpperCase().padStart(8, '0'));
+  // Full screen: TRAP #15 task 33 with D1 = 2; Esc leaves it.
+  await d('click', 'Editor');
+  await assembled(program('fullscreen.X68'));
+  await d('click', 'Run');
+  await waitStatus('SIMHALT');
+  assert.equal(await evalPage("document.body.classList.contains('output-expanded')"), true);
+  await d('press', 'Escape');
+  assert.equal(await evalPage("document.body.classList.contains('output-expanded')"), false);
+});
+
+feature('Hardware board', async () => {
+  await assembled(program('hardware.X68'));
+  await d('act', 'view', 'hardware');
+  await d('click', 'Toggle switch 0');
+  await d('click', 'Run');
+  await waitStatus('SIMHALT');
+  assert.equal((await d('read', 'registers')).D1, '00000001');
+  assert.deepEqual(await evalPage("[...document.querySelectorAll('.led.on')].map(led => led.title)"), ['LED 0']);
+  await d('click', 'Editor');
+  await assembled(program('seven.X68'));
+  await d('click', 'Run');
+  await waitStatus('SIMHALT');
+  await d('act', 'view', 'hardware');
+  assert.deepEqual((await d('read', 'text', '.seven-seg b')).slice(0, 3), ['06', '5B', '00']);
+  // IRQs need exceptions on; the handler sets D7 and the program halts.
+  await d('click', 'Editor');
+  await d('click', 'Options > Enable exceptions');
+  await assembled(program('irq.X68'));
+  await d('press', 'F5');
+  await d('act', 'view', 'hardware');
+  assert.equal((await state()).simStatus, 'Running');
+  await d('click', 'IRQ 1');
+  await waitStatus('SIMHALT');
+  assert.equal((await d('read', 'registers')).D7, '00000001');
+});
+
+feature('Simulator keyboard', async () => {
+  await assembled(program('keyboard.X68'));
+  await d('click', 'Run');
+  assert.equal((await state()).simStatus, 'Running');
+  await d('press', 'q');
+  await waitStatus('SIMHALT');
+  assert.match((await d('read', 'registers')).D1, /71$/);
+  // Task 24 turns the IDE's simulator shortcuts off: F5 no longer pauses.
+  await d('click', 'Editor');
+  await assembled(program('shortcuts.X68'));
+  await d('click', 'Run');
+  await d('press', 'F5');
+  assert.equal((await state()).simStatus, 'Running');
+  await d('click', 'Pause');
+  assert.equal((await state()).simStatus, 'Paused');
+});
+
+feature('Simulator options', async () => {
+  await d('click', 'Options > Simulator options...');
+  await d('select', 'css=#pref-history', '500');
+  await d('click', 'Apply');
+  assert.equal((await state()).status, 'Simulator settings changed. Reassemble to apply.');
+  assert.equal((await d('read', 'storage')).prefs.historySize, 500);
+  // With the limit on (the default) a runaway program stops at 10,000,000 instructions.
+  await assembled('spin');
+  await d('click', 'Run');
+  await d('wait', '#sim-console', 'safety limit', 60000);
+  assert.equal((await state()).executed, 10_000_000);
+  await d('click', 'Options > 10 million instruction limit');
+  assert.equal(await evalPage(`document.querySelector('[data-command="10 million instruction limit"]').getAttribute('aria-pressed')`), 'false');
+  assert.equal((await d('read', 'storage')).prefs.instructionLimit, false);
+});
+
+// --- Project and files ------------------------------------------------------
+
+feature('Source file list', async () => {
+  await d('dialog', 'accept', 'INC');
+  await d('click', 'File > New source');
+  let s = await state();
+  assert.deepEqual(s.treeFiles, ['HELLO.X68', 'INC.X68']);
+  assert.deepEqual(s.activeTreeFiles, ['INC.X68']);
+  assert.equal(s.statusSourceCount, 2);
+  await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
+  assert.deepEqual((await state()).activeTreeFiles, ['HELLO.X68']);
+  await d('dialog', 'accept');
+  await d('click', 'File > Close file');
+  s = await state();
+  assert.deepEqual(s.treeFiles, ['INC.X68']);
+  assert.equal(s.statusSourceCount, 1);
+});
+
+feature('Save / Save as', async () => {
+  await d('click', 'css=#source-editor');
+  await d('type', '*');
+  assert.match((await state()).activeFileLabel, /●$/);
+  await d('press', 'ControlOrMeta+s');
+  let s = await state();
+  assert.equal(s.status, 'Saved HELLO.X68 in this browser');
+  assert.doesNotMatch(s.activeFileLabel, /●/);
+  assert.equal(s.storedText, s.editor);
+  await d('dialog', 'accept', 'COPY');
+  await d('click', 'File > Save as...');
+  s = await state();
+  assert.deepEqual(s.treeFiles, ['HELLO.X68', 'COPY.X68']);
+  assert.deepEqual(s.activeTreeFiles, ['COPY.X68']);
+  assert.equal(s.storedText, s.editor);
+});
+
+feature('Open files / include files', async () => {
+  await d('press', 'ControlOrMeta+o');
+  assert.deepEqual(await d('wait', 'chooser', 0), { multiple: true }, 'Ctrl+O opens the file chooser');
+  await d('upload', 'source', program('hardware.X68'));
+  let s = await state();
+  assert.deepEqual(s.activeTreeFiles, ['hardware.X68']);
+  assert.match(s.editor, /\$E00012/);
+  // Opening a file with the same name asks before replacing it.
+  const replacement = join(mkdtempSync(join(scratch, 'replace-')), 'hardware.X68');
+  writeFileSync(replacement, '* replaced\n');
+  await d('dialog', 'accept');
+  await d('upload', 'source', replacement);
+  assert.match((await d('read', 'dialogs')).at(-1).message, /^Replace the existing file hardware\.X68\?/);
+  s = await state();
+  assert.equal(s.editor, '* replaced\n');
+  assert.equal(s.treeFiles.filter(f => f === 'hardware.X68').length, 1);
+});
+
+feature('Project data (binary files)', async () => {
+  await d('upload', 'data', dataFile('data.bin', Uint8Array.of(0x41, 0x42, 0x43)));
+  assert.deepEqual((await state()).dataFiles, ['data.bin']);
+  // INCBIN reads it at assembly time.
+  await assembled(program('incbin.X68'));
+  assert.match((await d('read', 'memory', '1000', '1'))[0], /^001000: FF FF FF FF 41 42 43 /);
+  // TRAP #15 file tasks write new project data.
+  await d('click', 'Editor');
+  await assembled(program('fileio.X68'));
+  await d('click', 'Run');
+  await waitStatus('SIMHALT');
+  assert.equal((await d('read', 'storage')).project.binaries['OUT.BIN'], Buffer.from('XYZ').toString('base64'));
+  // Listed straight away, without another render (e.g. switching tabs).
+  assert.deepEqual((await state()).dataFiles, ['data.bin', 'OUT.BIN']);
+  await d('click', 'css=.tree-file[data-bin="data.bin"]');
+  assert.equal(await evalPage("!!document.querySelector('.easybin-view.visible')"), true);
+  const [name, , , bytes] = await d('read', 'text', '.bin-stat-cards b');
+  assert.deepEqual([name, bytes], ['data.bin', '3']);
+});
+
+feature('Downloads', async () => {
+  const demo = await d('read', 'editor');
+  const one = await download(() => d('click', 'Download HELLO.X68'));
+  assert.deepEqual([one.name, readFileSync(one.path, 'utf8')], ['HELLO.X68', demo]);
+  const zip = await download(() => d('click', 'Download all source files'));
+  assert.equal(zip.name, 'Untitled_Project-source.zip');
+  assert.equal(readFileSync(zip.path).subarray(0, 2).toString(), 'PK');
+  assert.equal((await download(() => d('click', 'File > Download source'))).name, 'HELLO.X68');
+  await d('click', 'File > Print source');
+  assert.equal(await evalPage("document.querySelector('#print-source').textContent"), demo);
+});
+
+feature('Export / Open project', async () => {
+  const demo = await d('read', 'editor');
+  await d('upload', 'data', dataFile('data.bin', Uint8Array.of(1, 2, 3)));
+  await d('click', 'Toggle breakpoint at line 6');
+  const exported = await download(() => d('click', 'File > Export project...'));
+  assert.equal(exported.name, 'Untitled_Project.easy68k.json');
+  const json = JSON.parse(readFileSync(exported.path, 'utf8'));
+  assert.deepEqual(Object.keys(json.binaries), ['data.bin']);
+  await d('load', 'spin');
+  await d('dialog', 'accept');
+  await d('upload', 'project', exported.path);
+  const s = await state();
+  assert.equal(s.editor, demo);
+  assert.deepEqual(s.dataFiles, ['data.bin']);
+  assert.deepEqual(s.storedBreakpoints, [], 'opening a project clears breakpoints');
+  assert.equal(s.status, 'Opened Untitled Project');
+  await d('upload', 'project', dataFile('bad.json', '{"not": "a project"}'));
+  assert.equal(await toast(), 'Could not open project: Unrecognized or empty project file');
+  assert.equal((await state()).editor, demo, 'unchanged');
+});
+
+feature('Local autosave', async () => {
+  await d('click', 'css=#source-editor');
+  await d('type', '*');
+  let s = await state();
+  assert.equal(s.autosaveLabel, 'Saved locally');
+  assert.equal(s.storedText, s.editor);
+  const text = s.editor;
+  await d('reload');
+  assert.equal((await state()).editor, text);
+  await d('tab', 'new');
+  await d('click', 'css=#source-editor');
+  await d('type', '*');
+  await d('tab', '0');
+  s = await state();
+  assert.equal(s.autosaveLabel, 'Not saved', 'the first tab sees the conflict');
+  assert.equal(s.status, 'Not saved: this project changed in another tab. Export it to keep your edits, then reload.');
+});
+
+feature('Editor options', async () => {
+  await d('click', 'Options > Editor options...');
+  await d('fill', 'css=#pref-font', '18');
+  await d('select', 'css=#pref-tabs', '2');
+  await d('select', 'css=#pref-theme', 'light');
+  await d('click', 'Apply');
+  const check = async () => {
+    assert.equal(await evalPage('document.body.dataset.theme'), 'light');
+    assert.equal(await evalPage("document.querySelector('#source-editor').style.fontSize"), '18px');
+    assert.equal(await evalPage("document.querySelector('#source-editor').style.tabSize"), '2');
+  };
+  await check();
+  await d('click', 'css=#source-editor');
+  await d('press', 'ControlOrMeta+End');
+  await d('press', 'Tab');
+  assert.ok((await d('read', 'editor')).endsWith('START  '), 'Tab inserts two spaces');
+  await d('reload');
+  await check();
+  assert.deepEqual((({ fontSize, tabSize, editorTheme }) => ({ fontSize, tabSize, editorTheme }))((await d('read', 'storage')).prefs), { fontSize: 18, tabSize: 2, editorTheme: 'light' });
+});
+
+// --- Account and cloud: not driven -------------------------------------------
+
+feature('Sign in / Sign up', async () => {}, { skip: 'not driven: needs a Clerk instance; the driver build has none' });
+feature('Cloud files', async () => {}, { skip: 'not driven: needs a signed-in Clerk session and the Worker API' });
+
+// --- EASyBIN ----------------------------------------------------------------
+
+feature('Binary / S-record utility', async () => {
+  await d('press', 'F9');
+  await d('click', 'S-record');
+  const [srec] = await d('read', 'text', '#build-artifact');
+  await d('click', 'EASyBIN');
+  await d('fill', 'css=#bin-srecord', srec);
+  await d('click', 'Load S-record');
+  const [name, start, end, bytes] = await d('read', 'text', '.bin-stat-cards b');
+  // 28, not the 26 assembled: like EASy68K, SIMHALT writes both words at its own address,
+  // so the S-record spans $1000-$101B with $100C-$100D left as a gap.
+  assert.deepEqual([name, start, end, bytes], ['Pasted S-record', '$001000', '$00101B', '28']);
+  await d('fill', 'css=.bin-byte[data-offset="0"]', '41');
+  await d('press', 'Tab');
+  assert.match((await d('read', 'text', '.bin-memory-row code'))[0], /^A/);
+  const saved = await download(() => d('click', 'Save S-record'));
+  assert.match(saved.name, /\.S68$/i);
+  assert.match(readFileSync(saved.path, 'utf8'), /^S0[\s\S]*S1[0-9A-F]{2}100041F9/m, 'edited byte exported');
+  assert.equal((await download(() => d('click', 'Export binary'))).bytes, 28);
+  await d('select', 'css=#bin-split', '2');
+  const before = (await d('read', 'downloads')).length;
+  await d('click', 'Export split files');
+  const [even, odd] = [await d('wait', 'download', before), await d('wait', 'download', before + 1)];
+  assert.deepEqual([even.bytes, odd.bytes], [14, 14]);
+});
+
+test('EASyBIN writes S-records in uppercase hex, byte counts included', async () => {
+  await d('reset');
+  await d('press', 'F9');
+  await d('click', 'S-record');
+  const [srec] = await d('read', 'text', '#build-artifact');
+  await d('click', 'EASyBIN');
+  await d('fill', 'css=#bin-srecord', srec);
+  await d('click', 'Load S-record');
+  const saved = await download(() => d('click', 'Save S-record'));
+  for (const line of readFileSync(saved.path, 'utf8').trim().split(/\r?\n/)) assert.equal(line, line.toUpperCase());
+});
+
+// --- Help -------------------------------------------------------------------
+
+feature('Quick reference / Instruction set / About', async () => {
+  await d('click', 'css=.help-btn');
+  assert.deepEqual(await d('read', 'text', '#dialog-title'), ['easier68k Workbench']);
+  await d('click', 'Close dialog');
+  await d('click', 'Help > Instruction set');
+  assert.deepEqual(await d('read', 'text', '#dialog-title'), ['68000 instruction set']);
+  await d('click', 'Close dialog');
+  await d('click', 'Help > About easier68k');
+  assert.deepEqual(await d('read', 'text', '#dialog-title'), ['About easier68k']);
+  await d('click', 'Close dialog');
+  await d('click', 'Keyboard shortcuts');
+  assert.deepEqual(await d('read', 'text', '#dialog-title'), ['easier68k Workbench']);
+});
+
+feature('Keyboard shortcuts', async () => {
+  await d('press', 'F9');
+  assert.match((await state()).status, /^Assembled/);
+  await d('click', 'Simulator');
+  await d('press', 'F11');
+  assert.equal((await state()).executed, 1);
+  await d('press', 'F10');
+  assert.equal((await state()).executed, 2);
+  await d('press', 'F5');
+  await waitStatus('SIMHALT');
+  await d('act', 'view', 'memory');
+  await d('fill', 'css=#memory-address-input', '2000');
+  await d('press', 'Enter');
+  assert.match((await d('read', 'text', '.memory-address'))[0], /^002000:/);
+});

@@ -4,6 +4,8 @@ The user-facing features of the IDE at `/app/`, taken from `src/main.js`, `src/a
 
 **Bombadil column:** ✅ checked by a named property · ◐ exercised by actions, no property · ✗ not reached.
 
+**Driver:** `npm run test:features` (`test/driver/features.test.js`) runs each block below through a `drive` session (the same client the CLI uses, plus a CLI smoke test), checks its **Works** line, and saves a screenshot to `test/driver/evidence/`. Sign-in and cloud files are not driven: the driver build has no Clerk. Programs beyond the built-in samples are in `test/driver/programs/`.
+
 Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.autosave`, dialogs `#dialog` (`#dialog-title`). The fuzz build has no Clerk key, so cloud features are unreachable there.
 
 ---
@@ -109,7 +111,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Breakpoints
 - **Where:** gutter dots (`.breakpoint-dot`, editor and Simulator source), Breakpoints tab (View → Breakpoints), Clear all, per-row Remove.
 - **Try:** set a dot on `SIMHALT`, Run.
-- **Works:** dot gets `.set`; console "Breakpoint at FILE:line" and run stops before that line; tab badge equals `.breakpoint-row` count; breakpoints follow line edits and persist.
+- **Works:** dot gets `.set`; console "Breakpoint at FILE:line" and run stops before that line; tab badge equals `.breakpoint-row` count (the tab lists them once a program is assembled); breakpoints follow line edits and persist.
 - **Bombadil:** ✅ `breakpointBadgeMatchesTable`, `breakpointsPointIntoFiles` · ✗ stops-at-breakpoint
 
 ### CPU registers and flags
@@ -121,7 +123,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Memory view
 - **Where:** Memory tab (View → Memory): address `#memory-address-input` + Go, Row/Page buttons, `#memory-rows`, `#memory-live`, Fill / Copy / Save.
 - **Try:** Go to `1000`; edit a `.memory-byte`; Fill a range.
-- **Works:** rows start at the address; ASCII column matches hex bytes; edited byte persists in the CPU; bad input restores the old value with a toast.
+- **Works:** rows start at the address; ASCII column matches hex bytes; edited byte persists in the CPU; bad input restores the old value with a toast; Fill and Save prompt for address and length (Fill also for the byte); Copy puts the rows currently shown on the clipboard as hex.
 - **Bombadil:** ✅ `memoryAsciiMatchesHex` · ✗ Fill / Save (prompts), Copy (clipboard)
 
 ### Stack view
@@ -144,7 +146,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Output window and graphics
 - **Where:** Output tab (View → Output window); `#graphics-canvas`; Clear text / Clear graphics; Esc leaves full-screen mode.
 - **Try:** run a program using graphics TRAP tasks.
-- **Works:** canvas shows the drawing; ReadMouse sees clicks on the canvas.
+- **Works:** canvas shows the drawing; Clear graphics restores the background; TRAP #15 task 33 with D1 = 2 sets `body.output-expanded`, and Esc removes it; ReadMouse (task 61) returns the pointer position over the canvas. (Mouse button state is not checked.)
 - **Bombadil:** ✗ (view opened, no graphics program)
 
 ### Hardware board
@@ -186,7 +188,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 
 ### Project data (binary files)
 - **Where:** Project → Add binary data…; sidebar PROJECT DATA (`[data-bin]`).
-- **Works:** file listed; usable by `INCBIN` and TRAP file I/O; clicking opens it in EASyBIN.
+- **Works:** file listed; usable by `INCBIN` and TRAP file I/O (task 52 creates a data file and it is listed at once; task 57 removes it); clicking opens it in EASyBIN.
 - **Bombadil:** ✗
 
 ### Downloads
@@ -216,12 +218,14 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Sign in / Sign up
 - **Where:** top-right Sign in / Sign up (only with `VITE_CLERK_PUBLISHABLE_KEY`); landing "Sign in" → `/app/?sign-in`.
 - **Works:** Clerk modal; when signed in, a "Cloud files" button and user menu replace them; "Sign-in unavailable" if Clerk fails to load.
+- **Driver:** ✗ not driven: the driver build has no Clerk key.
 - **Bombadil:** ✗ (fuzz build has no Clerk)
 
 ### Cloud files
 - **Where:** "Cloud files" button → dialog: Save `NAME` to account, include .BIN attachments, search, per-file Open / Delete.
 - **Try:** save the active file, edit, reopen from the list.
 - **Works:** status "Saved NAME to your account"; later edits autosave to the cloud; Open asks before replacing a local file; Delete removes the row.
+- **Driver:** ✗ not driven: needs a signed-in Clerk session and the Worker API.
 - **Bombadil:** ✗
 
 ## EASyBIN
@@ -229,14 +233,14 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Binary / S-record utility
 - **Where:** EASyBIN tab: New, Open file, Load S-record (paste into `#bin-srecord`), Save S-record; base/entry/end/length/format/split fields; byte grid `.bin-byte`; Go to, Fill, Copy, Export BIN, Export split.
 - **Try:** paste the S-record from the build dock, Load S-record, edit a byte, Save S-record.
-- **Works:** stat cards show start/end/bytes; edited byte updates its ASCII; exports download `.S68` / `.bin` / split files.
+- **Works:** stat cards show start/end/bytes (BYTES is the address span: Hello is 28, not the 26 assembled, because SIMHALT writes both words at its own address as in EASy68K); edited byte updates its ASCII; exports download `.S68` / `.bin` / split files.
 - **Bombadil:** ◐ (clicks only)
 
 ## Help
 
 ### Quick reference / Instruction set / About
 - **Where:** Help button, Help menu, sidebar "Keyboard shortcuts".
-- **Works:** `#dialog` opens with the topic; close with ✕.
+- **Works:** `#dialog` opens; `#dialog-title` is "easier68k Workbench", "68000 instruction set" or "About easier68k"; close with ✕.
 - **Bombadil:** ◐
 
 ### Keyboard shortcuts
@@ -253,7 +257,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 | Esc | Leave full-screen output | ✗ |
 
 ### Samples
-- There is no samples menu. A fresh profile starts with the Hello demo only.
+- There is no samples menu. A fresh profile starts with the Hello demo only. The driver has its own samples (`npm run drive -- load hello|subroutine|input|divzero|spin|memory|broken`).
 
 ---
 
