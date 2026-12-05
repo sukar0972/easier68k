@@ -44,20 +44,26 @@ function readRecord(dir = sessionDir()) {
 
 const authHeaders = record => ({ authorization: `Bearer ${record.token}` });
 
-/** 'ready', 'stopping' (cleaning up; its port closes when done) or 'gone'. */
+/**
+ * 'ready'; 'stopping' (cleaning up; its port closes when done); 'gone' (port refused,
+ * or something else answers on it: the daemon closes its port last, so cleanup is over);
+ * or 'unknown' (no answer, e.g. the daemon is busy or paused), which proves nothing.
+ */
 async function probe(record) {
+  let response;
   try {
-    const response = await fetch(`http://127.0.0.1:${record.port}/health`, { headers: authHeaders(record), signal: AbortSignal.timeout(2000) });
-    const body = await response.json();
-    if (body.id !== record.id) return 'gone';
-    return response.ok ? 'ready' : body.closing ? 'stopping' : 'gone';
-  } catch { return 'gone'; }
+    response = await fetch(`http://127.0.0.1:${record.port}/health`, { headers: authHeaders(record), signal: AbortSignal.timeout(2000) });
+  } catch (error) { return error.cause?.code === 'ECONNREFUSED' ? 'gone' : 'unknown'; }
+  const body = await response.json().catch(() => null);
+  if (body?.id !== record.id) return 'gone';
+  return response.ok ? 'ready' : body.closing ? 'stopping' : 'unknown';
 }
 const healthy = async record => await probe(record) === 'ready';
 
 /** Waits until the daemon has finished cleaning up and closed its port. */
 async function waitGone(record, ms = 60_000) {
-  for (let waited = 0; waited < ms; waited += 100) {
+  // Deadlines use the clock: a probe that gets no answer takes 2 s, not 100 ms.
+  for (const end = Date.now() + ms; Date.now() < end;) {
     if (await probe(record) === 'gone') return true;
     await sleep(100);
   }
@@ -72,13 +78,13 @@ export async function current() {
 
 async function withLock(dir, fn) {
   const lock = join(dir, 'lock');
-  for (let waited = 0; ; waited += 200) {
+  for (const end = Date.now() + 180_000; ;) {
     try { mkdirSync(lock); break; }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       // A starter that died mid-launch leaves the lock; startup never takes this long.
       try { if (Date.now() - statSync(lock).mtimeMs > 180_000) { rmSync(lock, { recursive: true, force: true }); continue; } } catch {}
-      if (waited > 180_000) throw new Error(`drive: ${lock} is held by another starter`);
+      if (Date.now() > end) throw new Error(`drive: ${lock} is held by another starter`);
       await sleep(200);
     }
   }
@@ -112,7 +118,7 @@ export async function start({ headed = false } = {}) {
     child.on('exit', () => { exited = true; });
     child.unref();
     const log = () => existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-    for (let waited = 0; waited < 150_000; waited += 100) {
+    for (const end = Date.now() + 150_000; Date.now() < end;) {
       const record = readRecord(dir);
       if (record?.id === id && await healthy(record)) return record;
       if (exited) throw new Error(`drive session failed to start:\n${log()}`);
@@ -138,9 +144,11 @@ export async function send(cmd, ...args) {
 
 /** Stops the session; the daemon deletes its build, browser profile and downloads. */
 export async function stop() {
-  const record = await current();
-  if (!record) return 'no session';
-  await fetch(`http://127.0.0.1:${record.port}/stop`, { method: 'POST', headers: authHeaders(record) }).catch(() => {});
+  const record = readRecord();
+  const state = record ? await probe(record) : 'gone';
+  if (state === 'gone') return 'no session';
+  // A session that is already stopping (e.g. another `stop`) is waited for, not skipped.
+  if (state !== 'stopping') await fetch(`http://127.0.0.1:${record.port}/stop`, { method: 'POST', headers: authHeaders(record), signal: AbortSignal.timeout(2000) }).catch(() => {});
   // 'stopped' means cleanup finished: the daemon closes its port last.
   if (await waitGone(record)) return 'stopped';
   throw new Error(`session ${record.id} (pid ${record.pid}) did not stop`);

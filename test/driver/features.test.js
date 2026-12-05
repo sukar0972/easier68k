@@ -82,46 +82,56 @@ test('drive session: auth, UTF-8, timeouts and teardown', async () => {
   const env = { ...process.env, DRIVE_SESSION: join(scratch, 'session-2'), DRIVE_DEADLINE_MS: '1000' };
   const cli = (...args) => new Promise(done => execFile(process.execPath, [join(here, 'drive.js'), ...args], { env },
     (error, stdout, stderr) => done({ status: error ? error.code : 0, stdout, stderr })));
-  const started = await cli('start');
-  assert.equal(started.status, 0, started.stderr);
-  const record = JSON.parse(readFileSync(join(env.DRIVE_SESSION, 'session.json'), 'utf8'));
-  assert.ok(existsSync(record.work));
-  const call = (path, chunks, headers = {}) => new Promise((done, fail) => {
-    const req = request({ host: '127.0.0.1', port: record.port, path, method: chunks ? 'POST' : 'GET', headers }, res => {
-      const parts = []; res.on('data', c => parts.push(c)); res.on('end', () => done({ status: res.statusCode, body: JSON.parse(Buffer.concat(parts)) }));
+  try {
+    const started = await cli('start');
+    assert.equal(started.status, 0, started.stderr);
+    const record = JSON.parse(readFileSync(join(env.DRIVE_SESSION, 'session.json'), 'utf8'));
+    assert.ok(existsSync(record.work));
+    const call = (path, chunks, headers = {}) => new Promise((done, fail) => {
+      const req = request({ host: '127.0.0.1', port: record.port, path, method: chunks ? 'POST' : 'GET', headers }, res => {
+        const parts = []; res.on('data', c => parts.push(c)); res.on('end', () => done({ status: res.statusCode, body: JSON.parse(Buffer.concat(parts)) }));
+      });
+      req.on('error', fail);
+      for (const chunk of chunks ?? []) req.write(chunk);
+      req.end();
     });
-    req.on('error', fail);
-    for (const chunk of chunks ?? []) req.write(chunk);
-    req.end();
-  });
-  const auth = { authorization: `Bearer ${record.token}`, 'content-type': 'application/json' };
+    const auth = { authorization: `Bearer ${record.token}`, 'content-type': 'application/json' };
 
-  // Requests without the token are refused.
-  assert.equal((await call('/health')).status, 401);
-  assert.equal((await call('/', [JSON.stringify({ cmd: 'info', args: [] })], { 'content-type': 'application/json' })).status, 401);
+    // Requests without the token are refused.
+    assert.equal((await call('/health')).status, 401);
+    assert.equal((await call('/', [JSON.stringify({ cmd: 'info', args: [] })], { 'content-type': 'application/json' })).status, 401);
 
-  // A UTF-8 character split across two body chunks arrives intact.
-  const body = Buffer.from(JSON.stringify({ cmd: 'eval', args: ["'café'"] }));
-  const split = body.indexOf(Buffer.from('é')) + 1;
-  assert.deepEqual((await call('/', [body.subarray(0, split), body.subarray(split)], auth)).body, { ok: true, result: 'café' });
+    // A UTF-8 character split across two body chunks arrives intact.
+    const body = Buffer.from(JSON.stringify({ cmd: 'eval', args: ["'café'"] }));
+    const split = body.indexOf(Buffer.from('é')) + 1;
+    assert.deepEqual((await call('/', [body.subarray(0, split), body.subarray(split)], auth)).body, { ok: true, result: 'café' });
 
-  // A command that outlives its deadline keeps the session: the next command waits for it.
-  const slow = cli('eval', "new Promise(done => setTimeout(() => { localStorage.setItem('late', 'yes'); done(1); }, 2500))");
-  await new Promise(done => setTimeout(done, 400));
-  const after = cli('eval', "localStorage.getItem('late')");
-  const [timedOut, next] = await Promise.all([slow, after]);
-  assert.equal(timedOut.status, 1);
-  assert.match(timedOut.stderr, /timed out after 1000 ms and is still running/);
-  assert.equal(next.status, 1, 'queued past its own deadline, so it never ran');
-  assert.match(next.stderr, /waiting for eval; it did not run/);
-  await new Promise(done => setTimeout(done, 2500));
-  assert.equal((await cli('eval', "localStorage.getItem('late')")).stdout.trim(), 'yes');
+    // A command that outlives its deadline keeps the session: the next command waits for it.
+    const slow = cli('eval', "new Promise(done => setTimeout(() => { localStorage.setItem('late', 'yes'); done(1); }, 2500))");
+    await new Promise(done => setTimeout(done, 400));
+    const after = cli('eval', "localStorage.getItem('late')");
+    const [timedOut, next] = await Promise.all([slow, after]);
+    assert.equal(timedOut.status, 1);
+    assert.match(timedOut.stderr, /timed out after 1000 ms and is still running/);
+    assert.equal(next.status, 1, 'queued past its own deadline, so it never ran');
+    assert.match(next.stderr, /waiting for eval; it did not run/);
+    await new Promise(done => setTimeout(done, 2500));
+    assert.equal((await cli('eval', "localStorage.getItem('late')")).stdout.trim(), 'yes');
 
-  // `stop` returns only after the browser, server and work directory are gone.
-  assert.equal((await cli('stop')).stdout.trim(), 'stopped');
-  assert.equal(existsSync(record.work), false);
-  assert.equal(existsSync(join(env.DRIVE_SESSION, 'session.json')), false);
-  assert.equal((await cli('status')).stdout.trim(), 'no session');
+    // `stop` returns only after the browser, server and work directory are gone, and so
+    // does an overlapping second `stop`.
+    const gone = () => !existsSync(record.work) && !existsSync(join(env.DRIVE_SESSION, 'session.json'));
+    const stops = [cli('stop'), cli('stop')].map(p => p.then(result => ({ ...result, gone: gone() })));
+    for (const result of await Promise.all(stops)) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout.trim(), /^(stopped|no session)$/);
+      assert.ok(result.gone, `cleanup finished before "${result.stdout.trim()}"`);
+    }
+    assert.equal((await cli('status')).stdout.trim(), 'no session');
+  } finally {
+    // Never leave this session running, even after a failed assertion.
+    if (existsSync(join(env.DRIVE_SESSION, 'session.json'))) await cli('stop');
+  }
 });
 
 // --- Start and layout -------------------------------------------------------

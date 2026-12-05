@@ -25,7 +25,7 @@ export async function serveApp(workDir) {
   const server = createAppServer();
   await new Promise((done, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', done); });
   const { port } = server.address();
-  return { port, url: `http://127.0.0.1:${port}/app/`, close: () => new Promise(done => server.close(done)) };
+  return { port, url: `http://127.0.0.1:${port}/app/`, close: () => new Promise(done => { server.close(done); server.closeAllConnections(); }) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
