@@ -111,3 +111,18 @@ test('prototype property names are not phantom project files',async({page})=>{
   await load(page,' ORG $1000\nSTART LEA NAME,A1\n MOVEQ #0,D1\n MOVEQ #59,D0\n TRAP #15\n SIMHALT\n ORG $2000\nNAME DC.B "constructor",0\n END START');
   await action(page,'run');await expect(register(page,0)).toHaveText('00000002');
 });
+
+test('files a program creates or deletes update the project data list while it runs',async({page})=>{
+  const make=' ORG $1000\nSTART LEA NAME,A1\n MOVEQ #52,D0\n TRAP #15\n LEA DATA,A1\n MOVEQ #3,D2\n MOVEQ #54,D0\n TRAP #15\n MOVEQ #56,D0\n TRAP #15\n SIMHALT\nNAME DC.B "OUT.BIN",0\nDATA DC.B "XYZ"\n END START';
+  const remove=' ORG $1000\nSTART LEA NAME,A1\n MOVEQ #57,D0\n TRAP #15\n SIMHALT\nNAME DC.B "OUT.BIN",0\n END START';
+  const listed=page.locator('.file-tree [data-bin="OUT.BIN"]');
+  await load(page,make);await expect(listed).toHaveCount(0);
+  for(let i=0;i<4;i++)await action(page,'step-into');
+  await expect(listed).toHaveCount(1);
+  await page.locator('[data-action="run"]').click();await expect(page.locator('#sim-status')).toHaveText('SIMHALT');
+  await expect(listed).toHaveCount(1);await expect(page.locator('.data-group span')).toHaveText('1');
+  await page.locator('[data-tab="editor"]').click();await page.locator('#source-editor').fill(remove);await page.keyboard.press('F9');
+  await expect(page.locator('#status-text')).toContainText('Assembled');await page.locator('[data-tab="simulator"]').click();
+  await page.locator('[data-action="run"]').click();await expect(page.locator('#sim-status')).toHaveText('SIMHALT');
+  await expect(listed).toHaveCount(0);await expect(page.locator('.data-group span')).toHaveText('0');
+});
