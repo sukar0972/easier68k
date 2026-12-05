@@ -26,7 +26,8 @@ wait      wait <css> [text] [ms] · wait download <n> [ms] · wait chooser <n> [
 other     screenshot <path> · eval <js>
 
 The session is private to this checkout (DRIVE_SESSION=<dir> selects another) and is
-reached only with its token. Commands time out after 120 s.
+reached only with its token. Commands run one at a time and time out after 120 s; a
+command that times out keeps the session until it finishes (drive stop ends it).
 
 Results print as text or JSON. A failed command prints the reason and exits 1.`;
 

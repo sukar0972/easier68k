@@ -44,11 +44,24 @@ function readRecord(dir = sessionDir()) {
 
 const authHeaders = record => ({ authorization: `Bearer ${record.token}` });
 
-async function healthy(record) {
+/** 'ready', 'stopping' (cleaning up; its port closes when done) or 'gone'. */
+async function probe(record) {
   try {
     const response = await fetch(`http://127.0.0.1:${record.port}/health`, { headers: authHeaders(record), signal: AbortSignal.timeout(2000) });
-    return response.ok && (await response.json()).id === record.id;
-  } catch { return false; }
+    const body = await response.json();
+    if (body.id !== record.id) return 'gone';
+    return response.ok ? 'ready' : body.closing ? 'stopping' : 'gone';
+  } catch { return 'gone'; }
+}
+const healthy = async record => await probe(record) === 'ready';
+
+/** Waits until the daemon has finished cleaning up and closed its port. */
+async function waitGone(record, ms = 60_000) {
+  for (let waited = 0; waited < ms; waited += 100) {
+    if (await probe(record) === 'gone') return true;
+    await sleep(100);
+  }
+  return false;
 }
 
 /** The live session record, or null. */
@@ -79,6 +92,9 @@ export async function start({ headed = false } = {}) {
   return withLock(dir, async () => {
     const running = await current();
     if (running) return running;
+    // A session that is still stopping owns its work dir until its port closes.
+    const previous = readRecord(dir);
+    if (previous && !await waitGone(previous)) throw new Error(`drive: session ${previous.id} is still stopping`);
     // No live daemon owns this directory, so its record and work dirs are leftovers.
     rmSync(join(dir, 'session.json'), { force: true });
     for (const name of readdirSync(dir)) if (name.startsWith('work-')) rmSync(join(dir, name), { recursive: true, force: true });
@@ -125,9 +141,7 @@ export async function stop() {
   const record = await current();
   if (!record) return 'no session';
   await fetch(`http://127.0.0.1:${record.port}/stop`, { method: 'POST', headers: authHeaders(record) }).catch(() => {});
-  for (let waited = 0; waited < 15_000; waited += 100) {
-    if (!await healthy(record)) return 'stopped';
-    await sleep(100);
-  }
+  // 'stopped' means cleanup finished: the daemon closes its port last.
+  if (await waitGone(record)) return 'stopped';
   throw new Error(`session ${record.id} (pid ${record.pid}) did not stop`);
 }

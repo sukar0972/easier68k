@@ -146,7 +146,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 ### Output window and graphics
 - **Where:** Output tab (View → Output window); `#graphics-canvas`; Clear text / Clear graphics; Esc leaves full-screen mode.
 - **Try:** run a program using graphics TRAP tasks.
-- **Works:** canvas shows the drawing; Clear graphics restores the background; TRAP #15 task 33 with D1 = 2 sets `body.output-expanded`, and Esc removes it. (ReadMouse is not checked.)
+- **Works:** canvas shows the drawing; Clear graphics restores the background; TRAP #15 task 33 with D1 = 2 sets `body.output-expanded`, and Esc removes it; ReadMouse (task 61) returns the pointer position over the canvas. (Mouse button state is not checked.)
 - **Bombadil:** ✗ (view opened, no graphics program)
 
 ### Hardware board
@@ -188,7 +188,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 
 ### Project data (binary files)
 - **Where:** Project → Add binary data…; sidebar PROJECT DATA (`[data-bin]`).
-- **Works:** file listed; usable by `INCBIN` and TRAP file I/O (task 52 creates a data file; the list shows it at the next re-render, e.g. switching tabs); clicking opens it in EASyBIN.
+- **Works:** file listed; usable by `INCBIN` and TRAP file I/O (task 52 creates a data file and it is listed at once; task 57 removes it); clicking opens it in EASyBIN.
 - **Bombadil:** ✗
 
 ### Downloads

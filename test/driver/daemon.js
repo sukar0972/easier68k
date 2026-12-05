@@ -11,18 +11,22 @@ if (!dir || !id || !token) { console.error('daemon.js is started by test/driver/
 delete process.env.DRIVE_TOKEN; // keep it away from the browser and build processes
 const record = join(dir, 'session.json');
 const work = join(dir, `work-${id}`);
-const MAX_BODY = 4 << 20, MAX_ARGS = 32, COMMAND_DEADLINE = 120_000;
+const MAX_BODY = 4 << 20, MAX_ARGS = 32;
+const COMMAND_DEADLINE = Number(process.env.DRIVE_DEADLINE_MS) || 120_000; // overridable for tests
 
 let app, browser, control, closing = false;
 async function shutdown(code = 0) {
   if (closing) return;
   closing = true;
-  // Remove the record only if it is still ours; a newer session may have replaced it.
-  try { if (JSON.parse(readFileSync(record, 'utf8')).id === id) unlinkSync(record); } catch {}
-  control?.close();
+  // The record and the control port (answering 503 "stopping") stay until cleanup is
+  // done, so a client waits for the port to close and knows the work directory is gone.
   await browser?.close().catch(() => {});
   await app?.close().catch(() => {});
   rmSync(work, { recursive: true, force: true });
+  // Remove the record only if it is still ours; a newer session may have replaced it.
+  try { if (JSON.parse(readFileSync(record, 'utf8')).id === id) unlinkSync(record); } catch {}
+  control?.close();
+  control?.closeAllConnections?.();
   process.exit(code);
 }
 process.on('SIGTERM', () => shutdown());
@@ -246,34 +250,51 @@ const authorized = req => {
 };
 const reply = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 
-let queue = Promise.resolve();
+// Commands run one at a time. The queue advances only when a command really settles:
+// a command that times out keeps the session until it finishes, so nothing queued
+// behind it can see or change state underneath it. A command whose deadline passes
+// while it is still queued never starts. `drive stop` bypasses the queue.
+let queue = Promise.resolve(), running = null;
 function run(cmd, args) {
   const deadline = cmd === 'wait' ? Number(args[2] ?? 10000) + 5000 : COMMAND_DEADLINE;
-  const task = queue.then(() => Promise.race([
-    commands[cmd](...args),
-    sleep(deadline).then(() => { throw new Error(`${cmd} timed out after ${deadline} ms`); }),
-  ]));
-  queue = task.catch(() => {});
-  return task;
+  let started = false, abandoned = false, timer;
+  const result = queue.then(async () => {
+    if (abandoned) throw new Error('abandoned');
+    started = true; running = cmd;
+    try { return await commands[cmd](...args); } finally { running = null; }
+  });
+  queue = result.catch(() => {});
+  const timeout = new Promise((_, fail) => {
+    timer = setTimeout(() => {
+      abandoned = !started;
+      fail(new Error(started
+        ? `${cmd} timed out after ${deadline} ms and is still running; later commands wait for it (drive stop ends the session)`
+        : `${cmd} timed out after ${deadline} ms waiting for ${running ?? 'an earlier command'}; it did not run`));
+    }, deadline);
+  });
+  return Promise.race([result, timeout]).finally(() => clearTimeout(timer));
 }
 
 control = createServer((req, res) => {
   if (!authorized(req)) return reply(res, 401, { ok: false, error: 'unauthorized' });
-  if (req.method === 'GET' && req.url === '/health') return reply(res, 200, { ok: true, id });
+  if (req.method === 'GET' && req.url === '/health') return reply(res, closing ? 503 : 200, { ok: !closing, id, closing });
+  if (closing) return reply(res, 503, { ok: false, error: 'session is stopping' });
   if (req.method !== 'POST') return reply(res, 405, { ok: false, error: 'POST only' });
   // Stop bypasses the queue, so a stuck command cannot block it.
   if (req.url === '/stop') { reply(res, 200, { ok: true, result: 'stopping' }); setImmediate(() => shutdown()); return; }
   if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return reply(res, 415, { ok: false, error: 'JSON only' });
-  let body = '', size = 0;
+  // Collect raw bytes and decode once: a UTF-8 character can straddle two chunks.
+  const chunks = [];
+  let size = 0;
   req.on('data', chunk => {
     size += chunk.length;
     if (size > MAX_BODY) { reply(res, 413, { ok: false, error: 'request too large' }); req.destroy(); }
-    else body += chunk;
+    else chunks.push(chunk);
   });
   req.on('end', async () => {
     if (size > MAX_BODY) return;
     let cmd, args;
-    try { ({ cmd, args = [] } = JSON.parse(body)); } catch { return reply(res, 400, { ok: false, error: 'invalid JSON' }); }
+    try { ({ cmd, args = [] } = JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { return reply(res, 400, { ok: false, error: 'invalid JSON' }); }
     if (typeof cmd !== 'string' || !Object.hasOwn(commands, cmd))
       return reply(res, 200, { ok: false, error: `Unknown command ${cmd}. Commands: ${Object.keys(commands).join(', ')}` });
     if (!Array.isArray(args) || args.length > MAX_ARGS || !args.every(a => typeof a === 'string'))

@@ -3,8 +3,9 @@
 // Sign-in and cloud files are not driven: the driver build has no Clerk.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { request } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +75,53 @@ test('drive CLI', () => {
   const help = cli('help');
   assert.equal(help.status, 0);
   assert.match(help.stdout, /usage: npm run drive/);
+});
+
+test('drive session: auth, UTF-8, timeouts and teardown', async () => {
+  // A second, throwaway session with a 1 s command deadline.
+  const env = { ...process.env, DRIVE_SESSION: join(scratch, 'session-2'), DRIVE_DEADLINE_MS: '1000' };
+  const cli = (...args) => new Promise(done => execFile(process.execPath, [join(here, 'drive.js'), ...args], { env },
+    (error, stdout, stderr) => done({ status: error ? error.code : 0, stdout, stderr })));
+  const started = await cli('start');
+  assert.equal(started.status, 0, started.stderr);
+  const record = JSON.parse(readFileSync(join(env.DRIVE_SESSION, 'session.json'), 'utf8'));
+  assert.ok(existsSync(record.work));
+  const call = (path, chunks, headers = {}) => new Promise((done, fail) => {
+    const req = request({ host: '127.0.0.1', port: record.port, path, method: chunks ? 'POST' : 'GET', headers }, res => {
+      const parts = []; res.on('data', c => parts.push(c)); res.on('end', () => done({ status: res.statusCode, body: JSON.parse(Buffer.concat(parts)) }));
+    });
+    req.on('error', fail);
+    for (const chunk of chunks ?? []) req.write(chunk);
+    req.end();
+  });
+  const auth = { authorization: `Bearer ${record.token}`, 'content-type': 'application/json' };
+
+  // Requests without the token are refused.
+  assert.equal((await call('/health')).status, 401);
+  assert.equal((await call('/', [JSON.stringify({ cmd: 'info', args: [] })], { 'content-type': 'application/json' })).status, 401);
+
+  // A UTF-8 character split across two body chunks arrives intact.
+  const body = Buffer.from(JSON.stringify({ cmd: 'eval', args: ["'café'"] }));
+  const split = body.indexOf(Buffer.from('é')) + 1;
+  assert.deepEqual((await call('/', [body.subarray(0, split), body.subarray(split)], auth)).body, { ok: true, result: 'café' });
+
+  // A command that outlives its deadline keeps the session: the next command waits for it.
+  const slow = cli('eval', "new Promise(done => setTimeout(() => { localStorage.setItem('late', 'yes'); done(1); }, 2500))");
+  await new Promise(done => setTimeout(done, 400));
+  const after = cli('eval', "localStorage.getItem('late')");
+  const [timedOut, next] = await Promise.all([slow, after]);
+  assert.equal(timedOut.status, 1);
+  assert.match(timedOut.stderr, /timed out after 1000 ms and is still running/);
+  assert.equal(next.status, 1, 'queued past its own deadline, so it never ran');
+  assert.match(next.stderr, /waiting for eval; it did not run/);
+  await new Promise(done => setTimeout(done, 2500));
+  assert.equal((await cli('eval', "localStorage.getItem('late')")).stdout.trim(), 'yes');
+
+  // `stop` returns only after the browser, server and work directory are gone.
+  assert.equal((await cli('stop')).stdout.trim(), 'stopped');
+  assert.equal(existsSync(record.work), false);
+  assert.equal(existsSync(join(env.DRIVE_SESSION, 'session.json')), false);
+  assert.equal((await cli('status')).stdout.trim(), 'no session');
 });
 
 // --- Start and layout -------------------------------------------------------
@@ -592,7 +640,7 @@ feature('Project data (binary files)', async () => {
   await d('click', 'Run');
   await waitStatus('SIMHALT');
   assert.equal((await d('read', 'storage')).project.binaries['OUT.BIN'], Buffer.from('XYZ').toString('base64'));
-  await d('click', 'Editor');
+  // Listed straight away, without another render (e.g. switching tabs).
   assert.deepEqual((await state()).dataFiles, ['data.bin', 'OUT.BIN']);
   await d('click', 'css=.tree-file[data-bin="data.bin"]');
   assert.equal(await evalPage("!!document.querySelector('.easybin-view.visible')"), true);
@@ -695,8 +743,7 @@ feature('Binary / S-record utility', async () => {
   assert.match((await d('read', 'text', '.bin-memory-row code'))[0], /^A/);
   const saved = await download(() => d('click', 'Save S-record'));
   assert.match(saved.name, /\.S68$/i);
-  // Case-insensitive: the count byte comes out lowercase (see the todo test below).
-  assert.match(readFileSync(saved.path, 'utf8'), /^S0[\s\S]*S1\w{2}100041F9/im, 'edited byte exported');
+  assert.match(readFileSync(saved.path, 'utf8'), /^S0[\s\S]*S1[0-9A-F]{2}100041F9/m, 'edited byte exported');
   assert.equal((await download(() => d('click', 'Export binary'))).bytes, 28);
   await d('select', 'css=#bin-split', '2');
   const before = (await d('read', 'downloads')).length;
@@ -705,8 +752,7 @@ feature('Binary / S-record utility', async () => {
   assert.deepEqual([even.bytes, odd.bytes], [14, 14]);
 });
 
-// A known bug, reported by the driver rather than failing the suite.
-test('EASyBIN writes S-record byte counts in uppercase hex', { todo: 'src/binutils.js:69 uppercases every field except the count' }, async () => {
+test('EASyBIN writes S-records in uppercase hex, byte counts included', async () => {
   await d('reset');
   await d('press', 'F9');
   await d('click', 'S-record');
