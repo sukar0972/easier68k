@@ -65,7 +65,9 @@ async function probe(record) {
   let response, body;
   try {
     response = await fetch(`http://127.0.0.1:${record.port}/health`, { headers: authHeaders(record), signal: AbortSignal.timeout(2000) });
-    body = await response.json().catch(() => null);
+    // A connection lost mid-body is a transport error (below), not a foreign reply.
+    const text = await response.text();
+    try { body = JSON.parse(text); } catch { body = null; }
   } catch (error) {
     if (!daemonRunning(record)) return 'dead';
     // The daemon closes its port last, after cleanup.
