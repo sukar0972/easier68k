@@ -46,7 +46,8 @@ const autosaveTimers = new Map();
 export function scheduleCloudAutosave(name, readSource, report) {
   clearTimeout(autosaveTimers.get(name));
   const session = getSessionId();
-  if (!session || !sourceRevisions().has(name)) return;
+  // The revision is checked when the timer fires, after any first save still in flight.
+  if (!session) return;
   autosaveTimers.set(name, setTimeout(async () => {
     autosaveTimers.delete(name);
     const content = readSource();
@@ -136,7 +137,15 @@ export function openCloudFiles(dialog, activeSource, openSource) {
         if (session === getSessionId() && dialog.open && status.isConnected && openSource(source)) sourceRevisions().set(source.name, source.version);
       }), action('Delete', async () => {
         if (!confirm(`Delete the cloud copy of ${file.name}?`)) return;
-        await request(pathFor(file.name), { method: 'DELETE', headers: match(file.version) }, session);
+        await pendingWrite;
+        const ours = session === getSessionId() ? sourceRevisions().get(file.name) : undefined;
+        try {
+          await request(pathFor(file.name), { method: 'DELETE', headers: match(file.version) }, session);
+        } catch (error) {
+          // This tab's own autosave may have moved the revision since the list loaded.
+          if (error.status !== 409 || !ours || ours === file.version) throw error;
+          await request(pathFor(file.name), { method: 'DELETE', headers: match(ours) }, session);
+        }
         if (session === getSessionId()) sourceRevisions().delete(file.name);
         await refresh();
         status.textContent = 'Cloud copy deleted.';
