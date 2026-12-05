@@ -1,7 +1,8 @@
 // Bombadil properties for the easier68k web IDE (/app/).
 //
-// Run with `npm run test:fuzz` (or `test/bombadil/run.sh 10m`). The script
-// builds without a Clerk key so random clicks never reach a real auth instance.
+// Run with `npm run test:fuzz` (or `test/bombadil/run.sh 10m`). The script builds
+// with a fake Clerk and an in-memory cloud API (test/ide/serve.js), so random clicks
+// never reach a real auth instance or real user data.
 import { always, eventually, next, now, type Formula } from "@antithesishq/bombadil";
 import {
   type ActionTemplate,
@@ -170,6 +171,72 @@ export const waitingForInputHasPrompt = always(() =>
   !ide.current.simTab || ide.current.simStatus !== "Waiting for input" || ide.current.terminalInput);
 
 // ---------------------------------------------------------------------------
+// Account and cloud files (fake Clerk users, real Worker handler over SQLite)
+// ---------------------------------------------------------------------------
+
+const cloudFile = (file: string | null) => {
+  const c = ide.current;
+  return file === null || !c.cloudUser ? undefined : c.cloudOwners?.[c.cloudUser]?.[file];
+};
+const lastCloud = (kind: string) => lastCustom("cloud", kind) && ide.current.cloudAction?.kind === kind;
+
+/** Signed in shows Cloud files and the user button; signed out shows Sign in / Sign up. */
+export const accountControlsMatchSession = always(() => {
+  const c = ide.current;
+  if (!c.ready || !c.accountControls.length || c.accountControls[0] === "Sign-in unavailable") return true;
+  return c.cloudUser
+    ? c.accountControls.join() === "Cloud files" && c.signedOutButton
+    : c.accountControls.join() === "Sign in,Sign up" && !c.signedOutButton;
+});
+
+/** A cloud save that reports success stored exactly the editor's text. */
+export const cloudSaveStoresEditor = always(() => {
+  if (!lastCloud("save") || !ide.current.cloudAction.ok) return true;
+  const { file, text } = ide.current.cloudAction;
+  return cloudFile(file) === text;
+});
+
+/** Opening a cloud file shows exactly the cloud copy, as the active file. */
+export const cloudOpenShowsCloudCopy = always(() => {
+  if (!lastCloud("open") || !ide.current.cloudAction.ok) return true;
+  const { file, text } = ide.current.cloudAction;
+  return text === ide.current.editor && activeName(ide.current.activeFileLabel) === file && cloudFile(file) === text;
+});
+
+/** No lost writes: after edits racing Save clicks and autosave on a linked file, the cloud holds the last edit. */
+export const cloudBurstKeepsLastEdit = always(() => {
+  if (!lastCloud("burst") || !ide.current.cloudAction.ok) return true;
+  const { file, text } = ide.current.cloudAction;
+  return cloudFile(file) === text && ide.current.editor === text;
+});
+
+/** One tab, one device: the app never races itself into a revision conflict (HTTP 409). */
+export const noCloudConflicts = always(() => ide.current.cloudConflicts === 0);
+
+/**
+ * A page reload never changes what is stored in the cloud, except that an autosave
+ * already due when the reload started may land: then the file holds the local text.
+ */
+const sameCloud = (owners: any) => {
+  const now = ide.current.cloudOwners ?? {}, before = owners ?? {};
+  for (const user of new Set([...Object.keys(now), ...Object.keys(before)])) {
+    const a = before[user] ?? {}, b = now[user] ?? {};
+    for (const file of new Set([...Object.keys(a), ...Object.keys(b)]))
+      if (a[file] !== b[file] && !(file in a && b[file] === ide.current.storedSources[file])) return false;
+  }
+  return true;
+};
+const firstReadyCloud = (owners: unknown): Formula => now(() =>
+  ide.current.ready && ide.current.cloudLoaded ? sameCloud(owners) : next(() => firstReadyCloud(owners)));
+export const cloudSurvivesReload = always(now(() => {
+  const c = ide.current;
+  if (!c.ready || !c.cloudLoaded) return true;
+  const owners = c.cloudOwners;
+  return next(() => last.current !== "Reload" ||
+    eventually(() => ide.current.ready).within(10, "seconds").and(firstReadyCloud(owners)));
+}));
+
+// ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
 
@@ -182,6 +249,7 @@ const mutate = registerCustomAction("mutate", ACTIONS.mutate);
 const answer = registerCustomAction("answer", ACTIONS.answer);
 const fileCommand = registerCustomAction("file", ACTIONS.file);
 const switchFile = registerCustomAction("switch", ACTIONS.switch);
+const cloud = registerCustomAction("cloud", ACTIONS.cloud);
 
 const ready = () => ide.current.ready;
 const simReady = () => ide.current.ready && ide.current.runDisabled === false;
@@ -211,5 +279,11 @@ export const ideActions = weighted([
   ]).when(ready)],
   [10, actions(() => ["F9", "F5", "F10", "F11"].map(k => key(k))).when(ready)],
   [25, actions(() => ["step-into", "step-over", "run", "undo", "reload", "run-to"].map(a => sim(a))).when(simReady)],
+  [8, actions(() => [
+    cloud("save", ""), cloud("save", ""), cloud("open", ""), cloud("open", "HELLO.X68"), cloud("open", "COPY.X68"), cloud("sign-out", ""),
+    // Edits (e) racing Save clicks (s) and autosave across pauses of 300 ms (w) and 950 ms (W).
+    cloud("burst", "es"), cloud("burst", "eses"), cloud("burst", "seWes"), cloud("burst", "ewsewe"),
+    cloud("burst", "eWeWs"), cloud("burst", "sss"), cloud("burst", "eeeeW"),
+  ]).when(() => ready() && ide.current.editorTab)],
   [5, actions(() => ["source", "memory", "stack", "breakpoints", "trace", "output", "symbols", "hardware"].map(v => simView(v))).when(ready)],
 ]);

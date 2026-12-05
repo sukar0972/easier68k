@@ -152,6 +152,96 @@ export const ACTIONS = {
     input.form?.requestSubmit();
   },
 
+  /**
+   * Cloud files through the fake Clerk of the test build (test/ide/fake-clerk.js).
+   * Signs in as Ada first if nobody is signed in, answers confirm() with OK, and waits
+   * for the app to finish. The outcome goes to window.__cloudAction for the readers.
+   *   save            Cloud files → Save <active file> to account
+   *   open [name]     Cloud files → Open <name> (default: the active file)
+   *   burst <steps>   save, then edits (e), Save clicks (s) and pauses (w 300 ms, W 950 ms),
+   *                   then wait for autosave to go quiet
+   *   sign-out        click the user button's Sign out
+   */
+  cloud: async (document, window, kind, arg) => {
+    const sleep = ms => new Promise(done => setTimeout(done, ms));
+    const until = async (check, ms) => {
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) { const value = check(); if (value) return value; }
+      return check();
+    };
+    const result = { kind, arg: arg ?? null, file: null, ok: false, text: null, status: null };
+    window.__cloudAction = result;
+    const realConfirm = window.confirm;
+    window.confirm = () => true;
+    const dialog = document.querySelector("#dialog");
+    const panel = () => dialog?.open ? dialog.querySelector("[data-cloud-panel]") : null;
+    const idle = () => { const p = panel(); return p && ![...p.querySelectorAll("button")].some(b => b.disabled && !b.matches("[data-cloud-save]")) && p.querySelector('[role="status"]')?.textContent !== "Loading cloud files…"; };
+    const panelStatus = () => panel()?.querySelector('[role="status"]')?.textContent ?? null;
+    const active = () => (document.querySelector(".active-file")?.textContent ?? "").replace(/^\s*X\s*/, "").replace(/\s*●\s*$/, "").trim();
+    const openPanel = async () => {
+      // Always a fresh dialog: an open one holds the source as it was when it opened.
+      if (dialog?.open) dialog.close();
+      [...document.querySelectorAll(".account-controls button")].find(b => b.textContent === "Cloud files")?.click();
+      return until(idle, 3000);
+    };
+    try {
+      if (kind === "sign-out") { document.querySelector("[data-fake-sign-out]")?.click(); result.ok = true; return; }
+      if (dialog?.open && !panel()) return; // another dialog is in the way
+      if (dialog?.open) dialog.close();
+      if (!document.querySelector("[data-fake-sign-out]")) {
+        [...document.querySelectorAll(".account-controls button")].find(b => b.textContent === "Sign in")?.click();
+        (await until(() => document.querySelector('[data-fake-user="user_ada"]'), 1000))?.click();
+        if (!await until(() => document.querySelector("[data-fake-sign-out]"), 1000)) return;
+      }
+      if (kind === "save" || kind === "burst") {
+        if (!await openPanel()) return;
+        const save = panel().querySelector("[data-cloud-save]");
+        result.file = active();
+        result.text = document.querySelector("#source-editor")?.value ?? null;
+        if (save.disabled || result.text === null) { dialog.close(); return; }
+        save.click();
+        await until(() => idle() && /^Saved |failed|changed|unavailable|Sign in|Reopen|Replace/i.test(panelStatus() ?? ""), 5000);
+        result.status = panelStatus();
+        result.ok = result.status === `Saved ${result.file} to your account.`;
+        dialog.close();
+        if (!result.ok || kind === "save") return;
+        // Burst: edits racing manual saves and autosave on the now-linked file.
+        result.ok = false;
+        const editor = document.querySelector("#source-editor");
+        const save2 = document.querySelector('.tab-actions [data-command="Save"]');
+        if (!editor) return;
+        let n = 0;
+        for (const step of String(arg ?? "es")) {
+          if (step === "e") { editor.value += `\n* burst ${++n}`; editor.dispatchEvent(new Event("input", { bubbles: true })); }
+          else if (step === "s") save2?.click();
+          else if (step === "w") await sleep(300);
+          else if (step === "W") await sleep(950);
+        }
+        // Autosave waits 900 ms after the last edit; writes are queued behind each other.
+        await sleep(2500);
+        result.text = editor.value;
+        result.status = document.querySelector("#status-text")?.textContent ?? null;
+        result.ok = active() === result.file;
+        return;
+      }
+      if (kind === "open") {
+        const name = arg || active();
+        if (!await openPanel()) return;
+        const row = [...panel().querySelectorAll("li")].find(li => li.querySelector("span")?.textContent === name);
+        const open = row && [...row.querySelectorAll("button")].find(b => b.textContent === "Open");
+        result.file = name;
+        if (!open) { dialog.close(); return; }
+        open.click();
+        await until(() => !panel() || (idle() && panelStatus()), 5000);
+        if (panel()) { result.status = panelStatus(); dialog.close(); return; }
+        result.status = document.querySelector("#status-text")?.textContent ?? null;
+        result.ok = result.status === `Opened ${name} from your account`;
+        result.text = document.querySelector("#source-editor")?.value ?? null;
+      }
+    } finally {
+      window.confirm = realConfirm;
+    }
+  },
+
   /** Put the editor cursor at the start of 1-based line n. */
   cursor: async (document, _window, n) => {
     const editor = document.querySelector("#source-editor");
@@ -193,6 +283,7 @@ export const READERS = {
       dataFiles: [...d.querySelectorAll(".tree-file[data-bin]")].map(f => f.dataset.bin ?? ""),
       storedFiles: Object.keys(stored.project?.files ?? {}),
       storedBreakpoints: Array.isArray(stored.breakpoints) ? stored.breakpoints : [],
+      storedSources: stored.project?.files ?? {},
       storedLineCounts: Object.fromEntries(Object.entries(stored.project?.files ?? {}).map(([k, v]) => [k, v.split("\n").length])),
       simPc: text("#sim-pc"),
       cpuPc: text("#cpu-pc"),
@@ -219,6 +310,14 @@ export const READERS = {
       breakpointRows: d.querySelector("#sim-content .breakpoint-table") ||
         [...d.querySelectorAll("#sim-content .empty-state h2")].some(h => h.textContent === "No breakpoints")
         ? d.querySelectorAll("#sim-content .breakpoint-row").length : null,
+      // Account and cloud (test build: test/ide/fake-clerk.js and fake-cloud.js).
+      accountControls: [...d.querySelectorAll(".account-controls > button")].map(b => b.textContent ?? ""),
+      signedOutButton: !!d.querySelector("[data-fake-sign-out]"),
+      cloudUser: (() => { try { return JSON.parse(window.localStorage.getItem("fake-clerk:session") || "null")?.user ?? null; } catch { return null; } })(),
+      cloudLoaded: !!window.__fakeCloud,
+      cloudOwners: window.__fakeCloud?.owners ?? null,
+      cloudConflicts: window.__fakeCloud?.conflicts ?? 0,
+      cloudAction: window.__cloudAction ?? null,
       // Hex byte inputs vs. the ASCII column in the memory view. Skip the byte being edited.
       memoryMismatch: [...d.querySelectorAll(".memory-byte")].filter(input => {
         if (input === d.activeElement) return false;

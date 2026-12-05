@@ -1,5 +1,5 @@
-// The `drive` session: a Clerk-less build, one Chromium, and a token-protected control
-// port on 127.0.0.1. Started by test/driver/client.js, which passes the session
+// The `drive` session: a build with a fake Clerk and cloud API (test/ide/serve.js), one
+// Chromium, and a token-protected control port on 127.0.0.1. Started by test/driver/client.js, which passes the session
 // directory, id and token in the environment.
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -137,6 +137,7 @@ async function setUpCommands() {
     async open(path = '') { await page.goto(new URL(path, app.url).href); await page.waitForSelector('.appbar'); return page.url(); },
     async reset() {
       await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+      app.cloud.reset();
       for (const p of pages.splice(1)) await p.close();
       page = pages[0];
       dialogQueue.length = 0;
@@ -224,7 +225,7 @@ async function setUpCommands() {
       if (what === 'download') return poll(() => done()[Number(arg ?? 0)], ms, `download #${Number(arg ?? 0) + 1}`);
       if (what === 'chooser') return poll(() => log.choosers[Number(arg ?? 0)], ms, `file chooser #${Number(arg ?? 0) + 1}`);
       if (what === 'clipboard') return poll(async () => { const t = await page.evaluate(() => navigator.clipboard.readText()); return t.includes(arg ?? '') && t; }, ms, `clipboard containing ${JSON.stringify(arg)}`);
-      if (arg) await page.waitForFunction(([sel, t]) => [...document.querySelectorAll(sel)].some(e => (e.value ?? '').includes(t) || (e.textContent ?? '').includes(t)), [what, arg], { timeout: ms });
+      if (arg) await page.waitForFunction(([sel, t]) => [...document.querySelectorAll(sel)].some(e => (typeof e.value === 'string' && e.value.includes(t)) || (e.textContent ?? '').includes(t)), [what, arg], { timeout: ms });
       else await page.locator(what).first().waitFor({ state: 'visible', timeout: ms });
       return `found ${what}${arg ? ` containing ${JSON.stringify(arg)}` : ''}`;
     },

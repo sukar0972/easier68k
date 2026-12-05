@@ -1,3 +1,5 @@
+import { loadClerk } from './clerk.js';
+
 const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 const controls = document.createElement('div');
 controls.className = 'account-controls';
@@ -5,18 +7,6 @@ let clerkClient;
 
 export function attachAccountControls(slot) {
   if (publishableKey) slot.replaceWith(controls);
-}
-
-function loadClerkUi(key) {
-  const domain = atob(key.split('_')[2]).slice(0, -1);
-  return new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = `https://${domain}/npm/@clerk/ui@1/dist/ui.browser.js`;
-    script.crossOrigin = 'anonymous';
-    script.onload = resolve;
-    script.onerror = () => reject(new Error('Clerk UI failed to load'));
-    document.head.append(script);
-  });
 }
 
 export function getSessionId() {
@@ -30,9 +20,7 @@ export async function getSessionToken() {
 export async function initializeAccountControls(openCloudFiles) {
   if (!publishableKey) return;
   try {
-    const [{ Clerk }] = await Promise.all([import('@clerk/clerk-js'), loadClerkUi(publishableKey)]);
-    const clerk = new Clerk(publishableKey);
-    await clerk.load({ ui: { ClerkUI: window.__internal_ClerkUICtor } });
+    const clerk = await loadClerk(publishableKey);
     clerkClient = clerk;
     let profile = null;
     let signedIn;
