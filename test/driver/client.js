@@ -44,30 +44,49 @@ function readRecord(dir = sessionDir()) {
 
 const authHeaders = record => ({ authorization: `Bearer ${record.token}` });
 
+/** Whether `pid` is still this session's daemon (not exited, not reused by another program). */
+function daemonRunning(pid) {
+  try { process.kill(pid, 0); } catch { return false; } // ESRCH: exited; EPERM: another user's process
+  try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(daemonPath); } catch { return true; } // no /proc
+}
+
 /**
- * 'ready'; 'stopping' (cleaning up; its port closes when done); 'gone' (port refused,
- * or something else answers on it: the daemon closes its port last, so cleanup is over);
- * or 'unknown' (no answer, e.g. the daemon is busy or paused), which proves nothing.
+ * 'ready'; 'stopping' (cleaning up; it closes its port last, then exits);
+ * 'dead' (process gone or reused, or the port refuses or answers as someone else:
+ *   nothing runs this session any more, so its leftovers are safe to delete);
+ * or 'unknown' (no answer: busy, paused or unreachable), which proves nothing.
  */
 async function probe(record) {
+  if (!daemonRunning(record.pid)) return 'dead';
   let response;
   try {
     response = await fetch(`http://127.0.0.1:${record.port}/health`, { headers: authHeaders(record), signal: AbortSignal.timeout(2000) });
-  } catch (error) { return error.cause?.code === 'ECONNREFUSED' ? 'gone' : 'unknown'; }
+  } catch (error) { return error.cause?.code === 'ECONNREFUSED' ? 'dead' : 'unknown'; }
   const body = await response.json().catch(() => null);
-  if (body?.id !== record.id) return 'gone';
+  if (body?.id !== record.id) return 'dead';
   return response.ok ? 'ready' : body.closing ? 'stopping' : 'unknown';
 }
 const healthy = async record => await probe(record) === 'ready';
 
-/** Waits until the daemon has finished cleaning up and closed its port. */
-async function waitGone(record, ms = 60_000) {
+/** Deletes what a dead session left behind (after a crash or SIGKILL). */
+function reap(record, dir = sessionDir()) {
+  if (record.work && dirname(resolve(record.work)) === resolve(dir)) rmSync(record.work, { recursive: true, force: true });
+  if (readRecord(dir)?.id === record.id) rmSync(join(dir, 'session.json'), { force: true });
+}
+
+/**
+ * Waits until the session is 'ready' or 'dead' (and reaped), or `ms` passes ('timeout').
+ * `onReady` may act on a ready session (e.g. ask it to stop) and keep waiting.
+ */
+async function settle(record, { ms = 60_000, onReady } = {}) {
   // Deadlines use the clock: a probe that gets no answer takes 2 s, not 100 ms.
   for (const end = Date.now() + ms; Date.now() < end;) {
-    if (await probe(record) === 'gone') return true;
+    const state = await probe(record);
+    if (state === 'dead') { reap(record); return 'dead'; }
+    if (state === 'ready') { if (!onReady) return 'ready'; await onReady(); }
     await sleep(100);
   }
-  return false;
+  return 'timeout';
 }
 
 /** The live session record, or null. */
@@ -98,9 +117,13 @@ export async function start({ headed = false } = {}) {
   return withLock(dir, async () => {
     const running = await current();
     if (running) return running;
-    // A session that is still stopping owns its work dir until its port closes.
+    // A session that is stopping or not answering owns its work dir until it is ready again or dead.
     const previous = readRecord(dir);
-    if (previous && !await waitGone(previous)) throw new Error(`drive: session ${previous.id} is still stopping`);
+    if (previous) {
+      const state = await settle(previous);
+      if (state === 'ready') return previous;
+      if (state === 'timeout') throw new Error(`drive: session ${previous.id} (pid ${previous.pid}) is not answering; it may still be stopping`);
+    }
     // No live daemon owns this directory, so its record and work dirs are leftovers.
     rmSync(join(dir, 'session.json'), { force: true });
     for (const name of readdirSync(dir)) if (name.startsWith('work-')) rmSync(join(dir, name), { recursive: true, force: true });
@@ -132,11 +155,17 @@ export async function start({ headed = false } = {}) {
 /** Sends one command. Resolves to its result; rejects with the driver's error message. */
 export async function send(cmd, ...args) {
   const record = await current() ?? await start();
-  const response = await fetch(`http://127.0.0.1:${record.port}/`, {
-    method: 'POST',
-    headers: { ...authHeaders(record), 'content-type': 'application/json' },
-    body: JSON.stringify({ cmd, args: args.map(String) }),
-  });
+  let response;
+  try {
+    response = await fetch(`http://127.0.0.1:${record.port}/`, {
+      method: 'POST',
+      headers: { ...authHeaders(record), 'content-type': 'application/json' },
+      body: JSON.stringify({ cmd, args: args.map(String) }),
+    });
+  } catch (error) {
+    // Not retried: the command may already have run.
+    throw new Error(`lost the session while sending "${cmd}" (${error.cause?.code ?? error.message}); it may or may not have run`);
+  }
   const reply = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
   if (!reply.ok) throw new Error(reply.error);
   return reply.result;
@@ -145,11 +174,12 @@ export async function send(cmd, ...args) {
 /** Stops the session; the daemon deletes its build, browser profile and downloads. */
 export async function stop() {
   const record = readRecord();
-  const state = record ? await probe(record) : 'gone';
-  if (state === 'gone') return 'no session';
-  // A session that is already stopping (e.g. another `stop`) is waited for, not skipped.
-  if (state !== 'stopping') await fetch(`http://127.0.0.1:${record.port}/stop`, { method: 'POST', headers: authHeaders(record), signal: AbortSignal.timeout(2000) }).catch(() => {});
-  // 'stopped' means cleanup finished: the daemon closes its port last.
-  if (await waitGone(record)) return 'stopped';
+  if (!record) return 'no session';
+  if (await probe(record) === 'dead') { reap(record); return 'no session'; }
+  // Ask a ready session to stop (again, if it was paused through the first request);
+  // one that is already stopping, e.g. for another `stop`, is waited for.
+  const ask = () => fetch(`http://127.0.0.1:${record.port}/stop`, { method: 'POST', headers: authHeaders(record), signal: AbortSignal.timeout(2000) }).catch(() => {});
+  // 'stopped' means cleanup finished: by the daemon, or by us if it died part-way.
+  if (await settle(record, { onReady: ask }) === 'dead') return 'stopped';
   throw new Error(`session ${record.id} (pid ${record.pid}) did not stop`);
 }

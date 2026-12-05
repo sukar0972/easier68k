@@ -78,14 +78,14 @@ test('drive CLI', () => {
 });
 
 test('drive session: auth, UTF-8, timeouts and teardown', async () => {
-  // A second, throwaway session with a 1 s command deadline.
-  const env = { ...process.env, DRIVE_SESSION: join(scratch, 'session-2'), DRIVE_DEADLINE_MS: '1000' };
+  // A second, throwaway session with a 1 s command deadline and a 1.5 s teardown.
+  const env = { ...process.env, DRIVE_SESSION: join(scratch, 'session-2'), DRIVE_DEADLINE_MS: '1000', DRIVE_TEARDOWN_DELAY_MS: '1500' };
   const cli = (...args) => new Promise(done => execFile(process.execPath, [join(here, 'drive.js'), ...args], { env },
     (error, stdout, stderr) => done({ status: error ? error.code : 0, stdout, stderr })));
   try {
     const started = await cli('start');
     assert.equal(started.status, 0, started.stderr);
-    const record = JSON.parse(readFileSync(join(env.DRIVE_SESSION, 'session.json'), 'utf8'));
+    let record = JSON.parse(readFileSync(join(env.DRIVE_SESSION, 'session.json'), 'utf8'));
     assert.ok(existsSync(record.work));
     const call = (path, chunks, headers = {}) => new Promise((done, fail) => {
       const req = request({ host: '127.0.0.1', port: record.port, path, method: chunks ? 'POST' : 'GET', headers }, res => {
@@ -119,15 +119,26 @@ test('drive session: auth, UTF-8, timeouts and teardown', async () => {
     assert.equal((await cli('eval', "localStorage.getItem('late')")).stdout.trim(), 'yes');
 
     // `stop` returns only after the browser, server and work directory are gone, and so
-    // does an overlapping second `stop`.
+    // does a second `stop` that arrives while the first one's teardown is under way.
     const gone = () => !existsSync(record.work) && !existsSync(join(env.DRIVE_SESSION, 'session.json'));
-    const stops = [cli('stop'), cli('stop')].map(p => p.then(result => ({ ...result, gone: gone() })));
-    for (const result of await Promise.all(stops)) {
+    const first = cli('stop').then(result => ({ ...result, gone: gone() }));
+    while ((await call('/health', null, auth)).status !== 503) await new Promise(done => setTimeout(done, 20));
+    const second = await cli('stop').then(result => ({ ...result, gone: gone() }));
+    for (const result of [await first, second]) {
       assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout.trim(), /^(stopped|no session)$/);
-      assert.ok(result.gone, `cleanup finished before "${result.stdout.trim()}"`);
+      assert.equal(result.stdout.trim(), 'stopped');
+      assert.ok(result.gone, 'cleanup finished before "stopped"');
     }
     assert.equal((await cli('status')).stdout.trim(), 'no session');
+
+    // After a crash (SIGKILL), `stop` and `start` clean up what the daemon left behind.
+    assert.equal((await cli('start')).status, 0);
+    record = JSON.parse(readFileSync(join(env.DRIVE_SESSION, 'session.json'), 'utf8'));
+    process.kill(record.pid, 'SIGKILL');
+    const port = record.port, token = record.token;
+    while (await new Promise(done => request({ host: '127.0.0.1', port, path: '/health', headers: { authorization: `Bearer ${token}` } }, res => { res.resume(); done(true); }).on('error', () => done(false)).end())) await new Promise(done => setTimeout(done, 20));
+    assert.equal((await cli('stop')).stdout.trim(), 'no session');
+    assert.ok(gone(), 'leftovers of the killed session removed');
   } finally {
     // Never leave this session running, even after a failed assertion.
     if (existsSync(join(env.DRIVE_SESSION, 'session.json'))) await cli('stop');

@@ -15,9 +15,11 @@ const MAX_BODY = 4 << 20, MAX_ARGS = 32;
 const COMMAND_DEADLINE = Number(process.env.DRIVE_DEADLINE_MS) || 120_000; // overridable for tests
 
 let app, browser, control, closing = false;
+const sleep = ms => new Promise(done => setTimeout(done, ms));
 async function shutdown(code = 0) {
   if (closing) return;
   closing = true;
+  if (process.env.DRIVE_TEARDOWN_DELAY_MS) await sleep(Number(process.env.DRIVE_TEARDOWN_DELAY_MS)); // tests: a slow teardown
   // The record and the control port (answering 503 "stopping") stay until cleanup is
   // done, so a client waits for the port to close and knows the work directory is gone.
   await browser?.close().catch(() => {});
@@ -41,7 +43,6 @@ const log = { dialogs: [], downloads: [], errors: [], choosers: [] };
 const dialogQueue = [];
 const pages = [];
 let page, context, commands;
-const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 try {
   const [{ chromium }, { serveApp }] = await Promise.all([import('@playwright/test'), import('../ide/serve.js')]);
