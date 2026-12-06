@@ -382,24 +382,17 @@ function confirmReplace(name,content){
 function confirmDiscardBin(){return !bin.dirty||confirm('Discard unexported EASyBIN edits?');}
 function newSource(){const name=prompt('Source filename','UNTITLED.X68');if(!name)return;let filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;if(!confirmReplace(filename))return;invalidateAssembly();clearFileBreakpoints(filename);project.files[filename]='';activeFile=filename;dirty=false;persist();render();$('#source-editor').focus();}
 function closeFile(){const names=Object.keys(project.files);if(project.files[activeFile]&&!confirm(names.length<2?`Erase the contents of ${activeFile}?`:`Delete ${activeFile} from the project?`))return;invalidateAssembly();clearFileBreakpoints(activeFile);if(names.length<2){project.files[activeFile]='';dirty=false;}else{delete project.files[activeFile];activeFile=Object.keys(project.files)[0];}persist();render();}
-let savingSource = false, saveRequested = false;
 async function saveCurrent(){
-  // Persist first: a Save As during a pending cloud save has already changed the local project.
+  // Capture each Save before the cloud write queue yields to further edits or navigation.
   const local = persist(true);
-  if (savingSource) { saveRequested = true; return; }
   const name = activeFile, content = project.files[name] ?? '';
   if (getSessionId()) {
-    savingSource = true;
     try {
       if (!await saveCloudSource({ name, content })) return;
       setStatus(`Saved ${name} to your account`);
     } catch (error) {
       setStatus(`${local ? 'Saved locally. ' : ''}Cloud save failed: ${error.message}`);
       return;
-    } finally {
-      savingSource = false;
-      // A Save clicked mid-flight saves the newer text once this one finishes.
-      if (saveRequested) { saveRequested = false; queueMicrotask(saveCurrent); }
     }
   } else {
     if (!local) return;

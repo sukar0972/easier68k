@@ -874,6 +874,97 @@ feature('Cloud files', async () => {
   assert.equal((await cloud()).conflicts, 1, 'only the other-device write conflicted');
 });
 
+// Hold the next PUT before it reaches the server, so these tests control the
+// ordering without relying on latency or how long the driver takes to edit.
+async function holdNextCloudPut() {
+  await evalPage(`(() => {
+    const fetchNow = window.fetch;
+    let started;
+    window.cloudPutStarted = new Promise(resolve => { started = resolve; });
+    const hold = new Promise(resolve => { window.releaseCloudPut = resolve; });
+    window.fetch = async (path, options) => {
+      if (String(path).startsWith('/api/files/') && options?.method === 'PUT') {
+        window.fetch = fetchNow;
+        started();
+        await hold;
+      }
+      return fetchNow(path, options);
+    };
+  })()`);
+}
+
+const waitForHeldPut = () => evalPage(`(async () => {
+  let timer;
+  try {
+    await Promise.race([window.cloudPutStarted, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Cloud PUT did not start')), 5000);
+    })]);
+  } finally { clearTimeout(timer); }
+})()`);
+const releaseCloudPut = () => evalPage('window.releaseCloudPut()');
+const saveSource = () => d('click', 'css=.tab-actions [data-command="Save"]');
+const waitForCloud = predicate => evalPage(`(async () => {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const snapshot = await fetch('/__fake-cloud').then(response => response.json());
+    if ((${predicate})(snapshot)) return true;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  return false;
+})()`);
+
+test('Cloud autosave keeps edits made during the first save', async () => {
+  await d('reset');
+  await signIn();
+  await holdNextCloudPut();
+  await saveSource();
+  await waitForHeldPut();
+  const edited = (await d('read', 'editor')) + '\n* edited during first save';
+  await d('fill', 'css=#source-editor', edited);
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Saved to your account', 5000);
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], edited);
+});
+
+test('Cloud Delete accepts a revision advanced by this tab’s autosave', async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await holdNextCloudPut();
+  const edited = (await d('read', 'editor')) + '\n* edited before opening Cloud files';
+  await d('fill', 'css=#source-editor', edited);
+  await waitForHeldPut();
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await releaseCloudPut();
+  assert.equal(await waitForCloud('({ writes }) => writes === 2'), true, 'autosave reached the server after the list loaded');
+  await d('dialog', 'accept');
+  await d('click', 'Delete');
+  await d('wait', '[data-cloud-panel] [role="status"]', 'Cloud copy deleted.', 5000);
+  assert.deepEqual((await cloud()).owners, {});
+});
+
+test('A second Cloud Save during an in-flight save writes the newer text with autosave off', async () => {
+  await d('reset');
+  await signIn();
+  await d('click', 'Options > Editor options...');
+  await d('click', 'css=#pref-autosave');
+  await d('click', 'Apply');
+  await holdNextCloudPut();
+  await saveSource();
+  await waitForHeldPut();
+  const edited = (await d('read', 'editor')) + '\n* explicitly saved again';
+  await d('fill', 'css=#source-editor', edited);
+  await saveSource();
+  await d('dialog', 'accept', 'NEXT');
+  await d('click', 'File > New source');
+  assert.deepEqual((await state()).activeTreeFiles, ['NEXT.X68']);
+  await releaseCloudPut();
+  assert.equal(await waitForCloud(`({ owners }) => owners.user_ada?.['HELLO.X68'] === ${JSON.stringify(edited)}`),
+    true, 'second Save wrote the newer source to the file active when clicked');
+  assert.equal((await cloud()).owners.user_ada['NEXT.X68'], undefined);
+});
+
 // --- EASyBIN ----------------------------------------------------------------
 
 feature('Binary / S-record utility', async () => {

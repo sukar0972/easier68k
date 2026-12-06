@@ -23,11 +23,13 @@ const match = version => ({ 'If-Match': `"${version}"` });
 
 let revisionSession;
 const revisions = new Map();
+const writtenRevisions = new Map();
 
 function sourceRevisions() {
   const session = getSessionId();
   if (session !== revisionSession) {
     revisions.clear();
+    writtenRevisions.clear();
     revisionSession = session;
   }
   return revisions;
@@ -35,10 +37,14 @@ function sourceRevisions() {
 
 let pendingWrite = Promise.resolve();
 
-export function saveCloudSource(source, files, session = getSessionId(), automatic = false) {
-  const write = pendingWrite.then(() => writeCloudSource(source, files, session, automatic));
+function queueWrite(operation) {
+  const write = pendingWrite.then(operation);
   pendingWrite = write.catch(() => {});
   return write;
+}
+
+export function saveCloudSource(source, files, session = getSessionId(), automatic = false) {
+  return queueWrite(() => writeCloudSource(source, files, session, automatic));
 }
 
 const autosaveTimers = new Map();
@@ -46,7 +52,7 @@ const autosaveTimers = new Map();
 export function scheduleCloudAutosave(name, readSource, report) {
   clearTimeout(autosaveTimers.get(name));
   const session = getSessionId();
-  // The revision is checked when the timer fires, after any first save still in flight.
+  // The queued write checks for a revision after any first save still in flight.
   if (!session) return;
   autosaveTimers.set(name, setTimeout(async () => {
     autosaveTimers.delete(name);
@@ -83,10 +89,16 @@ async function writeCloudSource({ name, content, binaries }, files, session, aut
       body: binaries === undefined ? content : JSON.stringify({ content, binaries }),
       headers: { 'Content-Type': binaries === undefined ? 'text/plain; charset=utf-8' : 'application/json', ...(version ? match(version) : { 'If-None-Match': '*' }) },
     }, session);
-    if (session === getSessionId()) known.set(name, saved.version);
+    if (session === getSessionId()) {
+      known.set(name, saved.version);
+      writtenRevisions.set(name, saved.version);
+    }
     return true;
   } catch (error) {
-    if (session === getSessionId() && error.status === 409) known.delete(name);
+    if (session === getSessionId() && error.status === 409) {
+      known.delete(name);
+      writtenRevisions.delete(name);
+    }
     throw error;
   }
 }
@@ -134,19 +146,28 @@ export function openCloudFiles(dialog, activeSource, openSource) {
       updated.className = 'small text-body-secondary';
       row.append(label, updated, action('Open', async () => {
         const source = await request(pathFor(file.name), {}, session);
-        if (session === getSessionId() && dialog.open && status.isConnected && openSource(source)) sourceRevisions().set(source.name, source.version);
+        if (session === getSessionId() && dialog.open && status.isConnected && openSource(source)) {
+          sourceRevisions().set(source.name, source.version);
+          if (writtenRevisions.get(source.name) !== source.version) writtenRevisions.delete(source.name);
+        }
       }), action('Delete', async () => {
         if (!confirm(`Delete the cloud copy of ${file.name}?`)) return;
-        await pendingWrite;
-        const ours = session === getSessionId() ? sourceRevisions().get(file.name) : undefined;
-        try {
-          await request(pathFor(file.name), { method: 'DELETE', headers: match(file.version) }, session);
-        } catch (error) {
-          // This tab's own autosave may have moved the revision since the list loaded.
-          if (error.status !== 409 || !ours || ours === file.version) throw error;
-          await request(pathFor(file.name), { method: 'DELETE', headers: match(ours) }, session);
-        }
-        if (session === getSessionId()) sourceRevisions().delete(file.name);
+        await queueWrite(async () => {
+          if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
+          const known = sourceRevisions();
+          const ours = writtenRevisions.get(file.name);
+          try {
+            await request(pathFor(file.name), { method: 'DELETE', headers: match(file.version) }, session);
+          } catch (error) {
+            // Only retry with a revision written by this tab.
+            if (error.status !== 409 || !ours || ours === file.version) throw error;
+            await request(pathFor(file.name), { method: 'DELETE', headers: match(ours) }, session);
+          }
+          if (session === getSessionId()) {
+            known.delete(file.name);
+            writtenRevisions.delete(file.name);
+          }
+        });
         await refresh();
         status.textContent = 'Cloud copy deleted.';
       }));
@@ -157,12 +178,16 @@ export function openCloudFiles(dialog, activeSource, openSource) {
   }
 
   async function perform(operation) {
+    body.setAttribute('aria-busy', 'true');
+    search.disabled = true;
     for (const button of body.querySelectorAll('button')) button.disabled = true;
     try {
       await operation();
     } catch (err) {
       status.textContent = err.message;
     } finally {
+      body.removeAttribute('aria-busy');
+      search.disabled = false;
       for (const button of body.querySelectorAll('button')) button.disabled = false;
       save.disabled = !/\.(?:x68|asm)$/i.test(name);
     }

@@ -174,7 +174,7 @@ export const ACTIONS = {
     window.confirm = () => true;
     const dialog = document.querySelector("#dialog");
     const panel = () => dialog?.open ? dialog.querySelector("[data-cloud-panel]") : null;
-    const idle = () => { const p = panel(); return p && ![...p.querySelectorAll("button")].some(b => b.disabled && !b.matches("[data-cloud-save]")) && p.querySelector('[role="status"]')?.textContent !== "Loading cloud files…"; };
+    const idle = () => panel()?.getAttribute("aria-busy") !== "true" && panel();
     const panelStatus = () => panel()?.querySelector('[role="status"]')?.textContent ?? null;
     const active = () => (document.querySelector(".active-file")?.textContent ?? "").replace(/^\s*X\s*/, "").replace(/\s*●\s*$/, "").trim();
     const openPanel = async () => {

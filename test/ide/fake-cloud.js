@@ -13,10 +13,10 @@ const migrations = new URL('../../migrations/', import.meta.url);
 const authenticate = async request =>
   /^Bearer fake\.(user_[a-zA-Z0-9]+)\.sess_[a-zA-Z0-9]+$/.exec(request.headers.get('Authorization') ?? '')?.[1] ?? null;
 
-/** latencyMs: each API reply is delayed by a random 0..latencyMs, to give concurrent saves room to race. */
+/** latencyMs: each API request is delayed by a random 0..latencyMs, to give concurrent saves room to race. */
 export function createFakeCloud({ latencyMs = 0 } = {}) {
   let database, objects, stats, env, seq = 0;
-  // A reset makes a new store; a request delayed across it keeps writing to the old one.
+  // A reset makes a new store; delayed requests are rejected before reaching it.
   function reset() {
     database?.close();
     database = new DatabaseSync(':memory:');
