@@ -20,7 +20,7 @@ export type IdeState = {
   editor: string | null; autosaveLabel: string | null; status: string | null;
   storedOk: boolean; storedActive: string | null; storedText: string | null;
   activeFileLabel: string | null; activeTreeFiles: string[]; treeFiles: string[]; dataFiles: string[];
-  storedFiles: string[]; storedBreakpoints: string[]; storedLineCounts: Record<string, number>; storedSources: Record<string, string>;
+  storedFiles: string[]; storedBreakpoints: string[]; storedLineCounts: Record<string, number>;
   simPc: string | null; cpuPc: string | null; simStatus: string | null; runButton: string | null;
   runDisabled: boolean | null; reloadEnabled: boolean; stepEnabled: boolean; undoEnabled: boolean;
   executed: number; traceRows: number; console: string; terminalInput: boolean; diagnostics: string[];

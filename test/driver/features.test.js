@@ -942,6 +942,7 @@ test('Cloud Delete accepts a revision advanced by this tab’s autosave', async 
   await d('click', 'Delete');
   await d('wait', '[data-cloud-panel] [role="status"]', 'Cloud copy deleted.', 5000);
   assert.deepEqual((await cloud()).owners, {});
+  assert.equal(await evalPage('document.activeElement.type'), 'search', 'focus returns to the search box after deleting its row');
 });
 
 test('A second Cloud Save during an in-flight save writes the newer text with autosave off', async () => {
@@ -953,16 +954,105 @@ test('A second Cloud Save during an in-flight save writes the newer text with au
   await holdNextCloudPut();
   await saveSource();
   await waitForHeldPut();
+  await evalPage(`document.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 's', ctrlKey: true, repeat: true, cancelable: true,
+  }))`);
   const edited = (await d('read', 'editor')) + '\n* explicitly saved again';
   await d('fill', 'css=#source-editor', edited);
   await saveSource();
-  await d('dialog', 'accept', 'NEXT');
-  await d('click', 'File > New source');
+  await d('dialog', 'accept');
+  await d('upload', 'project', dataFile('queued-save.easy68k.json', JSON.stringify({
+    format: 'easy68k-project', version: 1,
+    files: { 'NEXT.X68': '* another source', 'HELLO.X68': '* same name in another project' },
+  })));
   assert.deepEqual((await state()).activeTreeFiles, ['NEXT.X68']);
   await releaseCloudPut();
   assert.equal(await waitForCloud(`({ owners }) => owners.user_ada?.['HELLO.X68'] === ${JSON.stringify(edited)}`),
-    true, 'second Save wrote the newer source to the file active when clicked');
-  assert.equal((await cloud()).owners.user_ada['NEXT.X68'], undefined);
+    true, 'second Save wrote the newer source to the file and project active when clicked');
+  const saved = await cloud();
+  assert.equal(saved.owners.user_ada['NEXT.X68'], undefined);
+  assert.equal(saved.writes, 2, 'key repeat did not queue an extra write');
+});
+
+test('Cloud Open observes an earlier autosave', async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await holdNextCloudPut();
+  const edited = (await d('read', 'editor')) + '\n* edited before opening';
+  await d('fill', 'css=#source-editor', edited);
+  await waitForHeldPut();
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('dialog', 'accept');
+  await d('click', 'Open');
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Opened HELLO.X68 from your account', 5000);
+  assert.equal(await d('read', 'editor'), edited);
+});
+
+test('Cloud autosave does not upload same-name sources from an imported project', async () => {
+  await d('reset');
+  await signIn();
+  await holdNextCloudPut();
+  await saveSource();
+  await waitForHeldPut();
+  const oldSource = await d('read', 'editor');
+  const imported = '* separate project, not saved to cloud';
+  await d('fill', 'css=#source-editor', oldSource + '\n* edit before import');
+  await d('dialog', 'accept');
+  await d('upload', 'project', dataFile('cloud-import.easy68k.json', JSON.stringify({
+    format: 'easy68k-project', version: 1, files: { 'HELLO.X68': imported },
+  })));
+  assert.equal(await d('read', 'editor'), imported);
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  assert.equal(await waitForCloud('({ writes }) => writes > 1'), false, 'import never queues an upload');
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], oldSource);
+});
+
+test('Cloud Open restores autosave after an in-flight write conflicts', async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await holdNextCloudPut();
+  await d('fill', 'css=#source-editor', '* local edit');
+  await waitForHeldPut();
+  assert.equal(await otherDevice('HELLO.X68', '* other device'), 200);
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('dialog', 'accept');
+  await d('click', 'Open');
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Opened HELLO.X68 from your account', 5000);
+  assert.equal(await d('read', 'editor'), '* other device');
+  await d('fill', 'css=#source-editor', '* other device\n* edited after Open');
+  await d('wait', '#status-text', 'Saved to your account', 5000);
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], '* other device\n* edited after Open');
+});
+
+test('Cloud Delete preserves a newer revision from another tab', async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('tab', 'new');
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('click', 'Open');
+  await d('wait', '#status-text', 'Opened HELLO.X68 from your account');
+  const edited = (await d('read', 'editor')) + '\n* saved in second tab';
+  await d('fill', 'css=#source-editor', edited);
+  await d('wait', '#status-text', 'Saved to your account');
+  await d('tab', '0');
+  await d('dialog', 'accept');
+  await d('click', 'Delete');
+  await panelStatus('The cloud file changed or no longer exists. Reopen the file list.');
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], edited);
 });
 
 // --- EASyBIN ----------------------------------------------------------------

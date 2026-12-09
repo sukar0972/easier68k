@@ -228,27 +228,21 @@ export const cloudBurstKeepsLastEdit = always(() => {
 /** One tab, one device: the app never races itself into a revision conflict (HTTP 409). */
 export const noCloudConflicts = always(() => ide.current.cloudConflicts === 0);
 
-/**
- * A page reload never changes what is stored in the cloud, except that an autosave
- * already due when the reload started may land: then the file holds the local text.
- */
-const sameCloud = (owners: any) => {
-  const now = ide.current.cloudOwners ?? {}, before = owners ?? {};
-  for (const user of new Set([...Object.keys(now), ...Object.keys(before)])) {
-    const a = before[user] ?? {}, b = now[user] ?? {};
-    for (const file of new Set([...Object.keys(a), ...Object.keys(b)]))
-      if (a[file] !== b[file] && !(file in a && file in b && b[file] === ide.current.storedSources[file])) return false;
-  }
-  return true;
-};
-const firstReadyCloud = (owners: unknown): Formula => now(() =>
-  ide.current.ready && ide.current.cloudLoaded ? sameCloud(owners) : next(() => firstReadyCloud(owners)));
+const completedCloudSave = () => lastCloud("save") && ide.current.cloudAction?.ok;
+
+const firstReadyCloud = (user: string, file: string, text: string): Formula => now(() =>
+  ide.current.ready && ide.current.cloudLoaded
+    ? ide.current.cloudUser === user && ide.current.cloudOwners?.[user]?.[file] === text
+    : next(() => firstReadyCloud(user, file, text)));
+
+/** A confirmed save survives reload. Other writes may still be in flight on arbitrary reloads. */
 export const cloudSurvivesReload = always(now(() => {
-  const c = ide.current;
-  if (!c.ready || !c.cloudLoaded) return true;
-  const owners = c.cloudOwners;
+  const { cloudUser, cloudAction } = ide.current;
+  if (!completedCloudSave() || !cloudUser || !cloudAction?.file || cloudAction.text === null) return true;
+  const { file, text } = cloudAction;
   return next(() => last.current !== "Reload" ||
-    eventually(() => ide.current.ready).within(10, "seconds").and(firstReadyCloud(owners)));
+    eventually(() => ide.current.ready && ide.current.cloudLoaded).within(10, "seconds")
+      .and(firstReadyCloud(cloudUser, file, text)));
 }));
 
 // ---------------------------------------------------------------------------
@@ -276,6 +270,7 @@ export const ideActions = weighted([
   [10, inputs.when(ready)],
   [5, scroll.when(ready)],
   [2, actions(() => ["Reload"]).when(ready)],
+  [80, actions(() => ["Reload"]).when(completedCloudSave)],
   [8, actions(() => Object.values(PROGRAMS).map(p => loadProgram(p))).when(() => ready() && ide.current.editorTab)],
   [8, actions(() => {
     const out: ActionTemplate[] = [];

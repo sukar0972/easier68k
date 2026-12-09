@@ -285,7 +285,6 @@ export const READERS = {
       dataFiles: [...d.querySelectorAll(".tree-file[data-bin]")].map(f => f.dataset.bin ?? ""),
       storedFiles: Object.keys(stored.project?.files ?? {}),
       storedBreakpoints: Array.isArray(stored.breakpoints) ? stored.breakpoints : [],
-      storedSources: stored.project?.files ?? {},
       storedLineCounts: Object.fromEntries(Object.entries(stored.project?.files ?? {}).map(([k, v]) => [k, v.split("\n").length])),
       simPc: text("#sim-pc"),
       cpuPc: text("#cpu-pc"),

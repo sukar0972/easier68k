@@ -35,16 +35,16 @@ function sourceRevisions() {
   return revisions;
 }
 
-let pendingWrite = Promise.resolve();
+let pendingCloudOperation = Promise.resolve();
 
-function queueWrite(operation) {
-  const write = pendingWrite.then(operation);
-  pendingWrite = write.catch(() => {});
+function queueCloudOperation(operation) {
+  const write = pendingCloudOperation.then(operation);
+  pendingCloudOperation = write.catch(() => {});
   return write;
 }
 
-export function saveCloudSource(source, files, session = getSessionId(), automatic = false) {
-  return queueWrite(() => writeCloudSource(source, files, session, automatic));
+export function saveCloudSource(source, files, session = getSessionId()) {
+  return queueCloudOperation(() => writeCloudSource(source, files, session, false));
 }
 
 const autosaveTimers = new Map();
@@ -56,10 +56,13 @@ export function scheduleCloudAutosave(name, readSource, report) {
   if (!session) return;
   autosaveTimers.set(name, setTimeout(async () => {
     autosaveTimers.delete(name);
-    const content = readSource();
-    if (content === undefined || session !== getSessionId()) return;
     try {
-      if (await saveCloudSource({ name, content }, undefined, session, true)) report('Saved to your account');
+      const saved = await queueCloudOperation(() => {
+        const content = readSource();
+        if (content === undefined || session !== getSessionId()) return false;
+        return writeCloudSource({ name, content }, undefined, session, true);
+      });
+      if (saved) report('Saved to your account');
     } catch (error) {
       report(error.status === 409
         ? 'Cloud copy changed. Your edit is local. Use Save to review replacing it.'
@@ -144,15 +147,15 @@ export function openCloudFiles(dialog, activeSource, openSource) {
       updated.dateTime = date.toISOString();
       updated.textContent = date.toLocaleString();
       updated.className = 'small text-body-secondary';
-      row.append(label, updated, action('Open', async () => {
+      row.append(label, updated, action('Open', () => queueCloudOperation(async () => {
         const source = await request(pathFor(file.name), {}, session);
         if (session === getSessionId() && dialog.open && status.isConnected && openSource(source)) {
           sourceRevisions().set(source.name, source.version);
           if (writtenRevisions.get(source.name) !== source.version) writtenRevisions.delete(source.name);
         }
-      }), action('Delete', async () => {
+      })), action('Delete', async () => {
         if (!confirm(`Delete the cloud copy of ${file.name}?`)) return;
-        await queueWrite(async () => {
+        await queueCloudOperation(async () => {
           if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
           const known = sourceRevisions();
           const ours = writtenRevisions.get(file.name);
@@ -178,6 +181,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
   }
 
   async function perform(operation) {
+    const previousFocus = document.activeElement;
     body.setAttribute('aria-busy', 'true');
     search.disabled = true;
     for (const button of body.querySelectorAll('button')) button.disabled = true;
@@ -190,6 +194,9 @@ export function openCloudFiles(dialog, activeSource, openSource) {
       search.disabled = false;
       for (const button of body.querySelectorAll('button')) button.disabled = false;
       save.disabled = !/\.(?:x68|asm)$/i.test(name);
+      if (dialog.open && body.isConnected && document.activeElement === document.body && previousFocus !== document.body) {
+        (body.contains(previousFocus) && !previousFocus.disabled ? previousFocus : search).focus();
+      }
     }
   }
 

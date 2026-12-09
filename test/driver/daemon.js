@@ -136,10 +136,12 @@ async function setUpCommands() {
   return {
     async open(path = '') { await page.goto(new URL(path, app.url).href); await page.waitForSelector('.appbar'); return page.url(); },
     async reset() {
-      await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
-      app.cloud.reset();
       for (const p of pages.splice(1)) await p.close();
       page = pages[0];
+      await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+      // Stop the preceding page’s timers before the next test receives a fresh store.
+      await page.goto('about:blank');
+      app.cloud.reset();
       dialogQueue.length = 0;
       for (const list of Object.values(log)) list.length = 0;
       await page.goto(app.url); await page.waitForSelector('.appbar');
