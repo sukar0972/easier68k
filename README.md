@@ -21,11 +21,11 @@ Run `npm run build` and serve `dist/` at the root of a static host, or run `npm 
 
 Run `npm test` (requires `g++` for the Sim68K comparison). For browser tests, run `npx playwright install chromium` and `npm run test:browser`.
 
-`npm run test:fuzz` is an opt-in randomized UI check. It drives the IDE with [Bombadil](https://github.com/antithesishq/bombadil) (Linux and macOS) for two minutes against the properties in `test/bombadil/ide.spec.ts`, using a build without Clerk. Pass a different limit with `test/bombadil/run.sh 10m`. Set `BOMBADIL_NO_SANDBOX=1` where Chrome cannot use its sandbox. On a violation the script prints the trace path; replay it with `npx bombadil browser inspect <trace>`.
+`npm run test:fuzz` is an opt-in randomized UI check. It drives the IDE with [Bombadil](https://github.com/antithesishq/bombadil) (Linux and macOS) for two minutes against the properties in `test/bombadil/ide.spec.ts`, using the test build (a fake Clerk with test users and an in-memory cloud API, so nothing reaches a real auth instance or real user data). Pass a different limit with `test/bombadil/run.sh 10m`. Set `BOMBADIL_NO_SANDBOX=1` where Chrome cannot use its sandbox. On a violation the script prints the trace path; replay it with `npx bombadil browser inspect <trace>`.
 
 ## Driving the IDE
 
-`npm run drive -- <command>` controls the IDE step by step in a long-lived session: a build without Clerk and a headless Chromium. Each call is one command, so an agent can act, read the result, and decide the next step. To prove a change works:
+`npm run drive -- <command>` controls the IDE step by step in a long-lived session: the same test build and a headless Chromium. Each call is one command, so an agent can act, read the result, and decide the next step. To prove a change works:
 
 ```sh
 npm run drive -- start                 # build, serve, open /app/ (later commands also start it)
@@ -40,7 +40,7 @@ npm run drive -- stop
 
 `click` takes the label a user sees ("File > Save as…" opens menus; `css=` selects directly). `dialog accept <text>` answers the next prompt, `upload source <file>` supplies the file a chooser would, and `wait download <n>` waits for a download. `npm run drive -- help` lists everything. The session is private to the checkout and token-protected; `DRIVE_SESSION=<dir>` runs a separate one.
 
-[FEATURES.md](FEATURES.md) says how to exercise each feature and what to check. `npm run test:features` drives every feature except sign-in and cloud files (they need Clerk), checks the CLI itself, and saves screenshots to `test/driver/evidence/`.
+[FEATURES.md](FEATURES.md) says how to exercise each feature and what to check. `npm run test:features` drives every feature, including sign-in and cloud files against the fake Clerk and cloud API, checks the CLI itself, and saves screenshots to `test/driver/evidence/`.
 
 ## Credits and license
 

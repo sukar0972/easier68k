@@ -4,9 +4,11 @@ The user-facing features of the IDE at `/app/`, taken from `src/main.js`, `src/a
 
 **Bombadil column:** ✅ checked by a named property · ◐ exercised by actions, no property · ✗ not reached.
 
-**Driver:** `npm run test:features` (`test/driver/features.test.js`) runs each block below through a `drive` session (the same client the CLI uses, plus a CLI smoke test), checks its **Works** line, and saves a screenshot to `test/driver/evidence/`. Sign-in and cloud files are not driven: the driver build has no Clerk. Programs beyond the built-in samples are in `test/driver/programs/`.
+**Driver:** `npm run test:features` (`test/driver/features.test.js`) runs each block below through a `drive` session (the same client the CLI uses, plus a CLI smoke test), checks its **Works** line, and saves a screenshot to `test/driver/evidence/`. Programs beyond the built-in samples are in `test/driver/programs/`.
 
-Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.autosave`, dialogs `#dialog` (`#dialog-title`). The fuzz build has no Clerk key, so cloud features are unreachable there.
+Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.autosave`, dialogs `#dialog` (`#dialog-title`).
+
+**Test build:** the driver and fuzz builds (`test/ide/serve.js`) never reach a real auth instance or real user data. `src/clerk.js` is swapped for `test/ide/fake-clerk.js` (a "Sign in (test)" modal with test users Ada and Grace, a Sign out user button, no network), and `/api/files` runs the real Worker handler (`worker/index.js`) over in-memory SQLite (`test/ide/fake-cloud.js`) with only token verification replaced. `GET /__fake-cloud` shows the store; the `ide` reader exposes it as `cloudOwners`.
 
 ---
 
@@ -217,16 +219,15 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 
 ### Sign in / Sign up
 - **Where:** top-right Sign in / Sign up (only with `VITE_CLERK_PUBLISHABLE_KEY`); landing "Sign in" → `/app/?sign-in`.
-- **Works:** Clerk modal; when signed in, a "Cloud files" button and user menu replace them; "Sign-in unavailable" if Clerk fails to load.
-- **Driver:** ✗ not driven: the driver build has no Clerk key.
-- **Bombadil:** ✗ (fuzz build has no Clerk)
+- **Works:** Clerk modal; when signed in, a "Cloud files" button and user menu replace them, and Save goes to the account; signed-in state survives a reload; `?sign-in` opens the modal and is removed from the URL; "Sign-in unavailable" if Clerk fails to load.
+- **Driver:** fake Clerk (see Test build); the real Clerk modal and JWTs are not exercised.
+- **Bombadil:** ✅ `accountControlsMatchSession`
 
 ### Cloud files
 - **Where:** "Cloud files" button → dialog: Save `NAME` to account, include .BIN attachments, search, per-file Open / Delete.
-- **Try:** save the active file, edit, reopen from the list.
-- **Works:** status "Saved NAME to your account"; later edits autosave to the cloud; Open asks before replacing a local file; Delete removes the row.
-- **Driver:** ✗ not driven: needs a signed-in Clerk session and the Worker API.
-- **Bombadil:** ✗
+- **Try:** Open a cloud file, edit it, Save or wait for autosave, then reopen it from Cloud files. Run `npm run test:features` for the Cloud files workflow and the queued Save and Cloud Open regressions.
+- **Works:** status "Saved NAME to your account"; later edits autosave to the cloud; Open asks before replacing a local file and shows the saved source after a reload; a write from another device stops autosave ("Cloud copy changed…") and Save asks before replacing it; attachments are stored when ticked; each user sees only their files; search filters; Delete asks, then removes the row.
+- **Bombadil:** ✅ `cloudSaveStoresEditor`, `cloudOpenShowsCloudCopy`, `cloudBurstKeepsLastEdit` (edits racing Save and autosave), `noCloudConflicts`, `cloudSurvivesReload` · ◐ search, delete, attachments
 
 ## EASyBIN
 
@@ -263,7 +264,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 
 ## Coverage gaps
 
-No property yet for: stopping at breakpoints, step over and run to cursor, register and memory edits / fill / save (`prompt()`), clipboard actions, Ctrl shortcuts and Tab, graphics output, simulator keyboard, hardware board, settings dialogs and their persistence, file choosers (open files, project import, binary data), project export round-trip, downloads, two-tab conflict, EASyBIN, and everything behind sign-in.
+No property yet for: stopping at breakpoints, step over and run to cursor, register and memory edits / fill / save (`prompt()`), clipboard actions, Ctrl shortcuts and Tab, graphics output, simulator keyboard, hardware board, settings dialogs and their persistence, file choosers (open files, project import, binary data), project export round-trip, downloads, two-tab conflict, EASyBIN, cloud search / delete / attachments, and the real Clerk sign-in (only the fake is tested).
 
 ## Bombadil actions to lift into a reusable driver
 
@@ -277,5 +278,6 @@ From `test/bombadil/ide.spec.ts`:
 - `file(command, reply)`: run a File command and answer its `prompt()`/`confirm()`.
 - `switch(n)`: activate the n-th source file.
 - `answer(text)`: type into `#terminal-input` and submit.
+- `cloud(kind, arg)`: sign in as Ada if needed, then `save`, `open [name]`, `burst <steps>` (save, then edits / Save clicks / pauses, then wait for autosave) or `sign-out`; outcome in `window.__cloudAction`.
 
 The `ide` extractor (DOM state → plain object) is the matching read side.

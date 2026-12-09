@@ -1,6 +1,6 @@
 // npm run test:features: drives the features in FEATURES.md through a `drive` session,
 // checks each "Works" line, and saves a screenshot to test/driver/evidence/.
-// Sign-in and cloud files are not driven: the driver build has no Clerk.
+// Sign-in and cloud files use a fake Clerk and an in-memory cloud API (test/ide/serve.js).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
@@ -746,10 +746,314 @@ feature('Editor options', async () => {
   assert.deepEqual((({ fontSize, tabSize, editorTheme }) => ({ fontSize, tabSize, editorTheme }))((await d('read', 'storage')).prefs), { fontSize: 18, tabSize: 2, editorTheme: 'light' });
 });
 
-// --- Account and cloud: not driven -------------------------------------------
+// --- Account and cloud --------------------------------------------------------
+// The driver build swaps Clerk for test/ide/fake-clerk.js (test users Ada and Grace)
+// and serves /api/files from the real Worker handler over in-memory SQLite.
 
-feature('Sign in / Sign up', async () => {}, { skip: 'not driven: needs a Clerk instance; the driver build has none' });
-feature('Cloud files', async () => {}, { skip: 'not driven: needs a signed-in Clerk session and the Worker API' });
+/** The fake server's store: { owners: { user_x: { NAME: content } }, conflicts, writes }. */
+const cloud = () => evalPage("fetch('/__fake-cloud').then(r => r.json())");
+const signIn = async (who = 'Ada') => { await d('click', 'Sign in'); await d('click', `Continue as ${who}`); };
+const panelStatus = text => d('wait', '[data-cloud-panel] [role="status"]', text);
+/** A write from another device: same user, different session, the current revision. */
+const otherDevice = (name, content) => evalPage(`(async () => {
+  const headers = { Authorization: 'Bearer fake.user_ada.sess_otherdevice' };
+  const { files } = await (await fetch('/api/files', { headers })).json();
+  const { version } = files.find(f => f.name === ${JSON.stringify(name)});
+  return (await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(name)}), { method: 'PUT', body: ${JSON.stringify(content)},
+    headers: { ...headers, 'Content-Type': 'text/plain', 'If-Match': '"' + version + '"' } })).status;
+})()`);
+
+feature('Sign in / Sign up', async () => {
+  assert.deepEqual((await state()).accountControls, ['Sign in', 'Sign up']);
+  await d('click', 'Sign up');
+  assert.deepEqual(await d('read', 'text', 'dialog.fake-clerk-modal h2'), ['Sign up (test)']);
+  await d('click', 'Cancel');
+  await signIn();
+  let s = await state();
+  assert.deepEqual(s.accountControls, ['Cloud files'], 'Cloud files replaces Sign in / Sign up');
+  assert.equal(s.signedOutButton, true, 'the user menu is mounted');
+  assert.equal(s.cloudUser, 'user_ada');
+  await d('reload');
+  assert.deepEqual((await state()).accountControls, ['Cloud files'], 'still signed in after a reload');
+  // Signed in, Save goes to the account.
+  await d('click', 'css=#source-editor');
+  await d('type', '*');
+  await d('press', 'ControlOrMeta+s');
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], await d('read', 'editor'));
+  await d('click', 'Sign out Ada');
+  assert.deepEqual((await state()).accountControls, ['Sign in', 'Sign up']);
+  await d('press', 'ControlOrMeta+s');
+  assert.equal((await state()).status, 'Saved HELLO.X68 in this browser');
+  // /app/?sign-in opens sign-in and drops the parameter.
+  await d('open', '?sign-in');
+  await d('wait', 'dialog.fake-clerk-modal');
+  assert.equal(await evalPage('location.search'), '');
+  await d('click', 'Cancel');
+  // Clerk failing to load leaves the rest of the app working.
+  await evalPage("localStorage.setItem('fake-clerk:fail', '1')");
+  await d('reload');
+  await d('wait', '.account-controls', 'Sign-in unavailable');
+  assert.equal((await state()).ready, true);
+});
+
+feature('Cloud files', async () => {
+  await signIn();
+  await d('click', 'Cloud files');
+  await panelStatus('No source files saved to your account yet.');
+  await d('click', 'Save HELLO.X68 to account');
+  await panelStatus('Saved HELLO.X68 to your account.');
+  assert.deepEqual(await d('read', 'text', '[data-cloud-panel] li > span'), ['HELLO.X68']);
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], await d('read', 'editor'));
+  await d('click', 'Close dialog');
+
+  // Later edits autosave to the account.
+  await d('click', 'css=#source-editor');
+  await d('press', 'ControlOrMeta+End');
+  await d('type', '\n* cloud edit');
+  await d('wait', '#status-text', 'Saved to your account');
+  const saved = await d('read', 'editor');
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], saved);
+
+  // After a reload and a local change, Open brings the saved source back (asking first).
+  await d('reload');
+  await d('load', 'spin');
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('dialog', 'accept');
+  await d('click', 'Open');
+  await d('wait', '#status-text', 'Opened HELLO.X68 from your account');
+  assert.match((await d('read', 'dialogs')).at(-1).message, /^Replace the existing file HELLO\.X68\?/);
+  assert.equal(await d('read', 'editor'), saved);
+  assert.equal((await cloud()).conflicts, 0);
+
+  // A write from another device: autosave stops and says so; Save asks, then replaces it.
+  assert.equal(await otherDevice('HELLO.X68', '* other device'), 200);
+  await d('click', 'css=#source-editor');
+  await d('type', '*');
+  await d('wait', '#status-text', 'Cloud copy changed. Your edit is local. Use Save to review replacing it.');
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], '* other device');
+  await d('dialog', 'accept');
+  await d('press', 'ControlOrMeta+s');
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  assert.match((await d('read', 'dialogs')).at(-1).message, /^Replace the cloud copy of HELLO\.X68/);
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], await d('read', 'editor'));
+
+  // Attachments: the project's .BIN files go with the source when asked.
+  await d('upload', 'data', dataFile('table.bin', Uint8Array.of(1, 2, 3)));
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li');
+  await d('click', "Replace cloud attachments with this project's 1 .BIN file(s)");
+  await d('click', 'Save HELLO.X68 to account');
+  await panelStatus('Saved HELLO.X68 to your account.');
+  assert.deepEqual(await evalPage(`fetch('/api/files/HELLO.X68', { headers: { Authorization: 'Bearer fake.user_ada.sess_check' } }).then(r => r.json()).then(f => f.binaries)`),
+    { 'table.bin': Buffer.from([1, 2, 3]).toString('base64') });
+  await d('click', 'Close dialog');
+
+  // Each user sees only their own files.
+  await d('click', 'Sign out Ada');
+  await signIn('Grace');
+  await d('click', 'Cloud files');
+  await panelStatus('No source files saved to your account yet.');
+  await d('click', 'Close dialog');
+  await d('click', 'Sign out Grace');
+
+  // Search filters the list; Delete asks, then removes the row.
+  await signIn();
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('fill', 'Search recent source files', 'nope');
+  await panelStatus('No matching source files.');
+  await d('fill', 'Search recent source files', 'hello');
+  await d('dialog', 'accept');
+  await d('click', 'Delete');
+  await panelStatus('Cloud copy deleted.');
+  assert.deepEqual(await d('read', 'text', '[data-cloud-panel] li'), []);
+  assert.match((await d('read', 'dialogs')).at(-1).message, /^Delete the cloud copy of HELLO\.X68\?/);
+  assert.deepEqual((await cloud()).owners, {});
+  assert.equal((await cloud()).conflicts, 1, 'only the other-device write conflicted');
+});
+
+// Hold the next PUT before it reaches the server, so these tests control the
+// ordering without relying on latency or how long the driver takes to edit.
+async function holdNextCloudPut() {
+  await evalPage(`(() => {
+    const fetchNow = window.fetch;
+    let started;
+    window.cloudPutStarted = new Promise(resolve => { started = resolve; });
+    const hold = new Promise(resolve => { window.releaseCloudPut = resolve; });
+    window.fetch = async (path, options) => {
+      if (String(path).startsWith('/api/files/') && options?.method === 'PUT') {
+        window.fetch = fetchNow;
+        started();
+        await hold;
+      }
+      return fetchNow(path, options);
+    };
+  })()`);
+}
+
+const waitForHeldPut = () => evalPage(`(async () => {
+  let timer;
+  try {
+    await Promise.race([window.cloudPutStarted, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Cloud PUT did not start')), 5000);
+    })]);
+  } finally { clearTimeout(timer); }
+})()`);
+const releaseCloudPut = () => evalPage('window.releaseCloudPut()');
+const saveSource = () => d('click', 'css=.tab-actions [data-command="Save"]');
+const waitForCloud = predicate => evalPage(`(async () => {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const snapshot = await fetch('/__fake-cloud').then(response => response.json());
+    if ((${predicate})(snapshot)) return true;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  return false;
+})()`);
+
+test('Cloud autosave keeps edits made during the first save', async () => {
+  await d('reset');
+  await signIn();
+  await holdNextCloudPut();
+  await saveSource();
+  await waitForHeldPut();
+  const edited = (await d('read', 'editor')) + '\n* edited during first save';
+  await d('fill', 'css=#source-editor', edited);
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Saved to your account', 5000);
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], edited);
+});
+
+test('Cloud Delete accepts a revision advanced by this tab’s autosave', async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await holdNextCloudPut();
+  const edited = (await d('read', 'editor')) + '\n* edited before opening Cloud files';
+  await d('fill', 'css=#source-editor', edited);
+  await waitForHeldPut();
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await releaseCloudPut();
+  assert.equal(await waitForCloud('({ writes }) => writes === 2'), true, 'autosave reached the server after the list loaded');
+  await d('dialog', 'accept');
+  await d('click', 'Delete');
+  await d('wait', '[data-cloud-panel] [role="status"]', 'Cloud copy deleted.', 5000);
+  assert.deepEqual((await cloud()).owners, {});
+  assert.equal(await evalPage('document.activeElement.type'), 'search', 'focus returns to the search box after deleting its row');
+});
+
+test('A second Cloud Save during an in-flight save writes the newer text with autosave off', async () => {
+  await d('reset');
+  await signIn();
+  await d('click', 'Options > Editor options...');
+  await d('click', 'css=#pref-autosave');
+  await d('click', 'Apply');
+  await holdNextCloudPut();
+  await saveSource();
+  await waitForHeldPut();
+  await evalPage(`document.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 's', ctrlKey: true, repeat: true, cancelable: true,
+  }))`);
+  const edited = (await d('read', 'editor')) + '\n* explicitly saved again';
+  await d('fill', 'css=#source-editor', edited);
+  await saveSource();
+  await d('dialog', 'accept');
+  await d('upload', 'project', dataFile('queued-save.easy68k.json', JSON.stringify({
+    format: 'easy68k-project', version: 1,
+    files: { 'NEXT.X68': '* another source', 'HELLO.X68': '* same name in another project' },
+  })));
+  assert.deepEqual((await state()).activeTreeFiles, ['NEXT.X68']);
+  await releaseCloudPut();
+  assert.equal(await waitForCloud(`({ owners }) => owners.user_ada?.['HELLO.X68'] === ${JSON.stringify(edited)}`),
+    true, 'second Save wrote the newer source to the file and project active when clicked');
+  const saved = await cloud();
+  assert.equal(saved.owners.user_ada['NEXT.X68'], undefined);
+  assert.equal(saved.writes, 2, 'key repeat did not queue an extra write');
+});
+
+test('Cloud Open observes an earlier autosave', async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await holdNextCloudPut();
+  const edited = (await d('read', 'editor')) + '\n* edited before opening';
+  await d('fill', 'css=#source-editor', edited);
+  await waitForHeldPut();
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('dialog', 'accept');
+  await d('click', 'Open');
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Opened HELLO.X68 from your account', 5000);
+  assert.equal(await d('read', 'editor'), edited);
+});
+
+test('Cloud autosave does not upload same-name sources from an imported project', async () => {
+  await d('reset');
+  await signIn();
+  await holdNextCloudPut();
+  await saveSource();
+  await waitForHeldPut();
+  const oldSource = await d('read', 'editor');
+  const imported = '* separate project, not saved to cloud';
+  await d('fill', 'css=#source-editor', oldSource + '\n* edit before import');
+  await d('dialog', 'accept');
+  await d('upload', 'project', dataFile('cloud-import.easy68k.json', JSON.stringify({
+    format: 'easy68k-project', version: 1, files: { 'HELLO.X68': imported },
+  })));
+  assert.equal(await d('read', 'editor'), imported);
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  assert.equal(await waitForCloud('({ writes }) => writes > 1'), false, 'import never queues an upload');
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], oldSource);
+});
+
+test('Cloud Open restores autosave after an in-flight write conflicts', async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await holdNextCloudPut();
+  await d('fill', 'css=#source-editor', '* local edit');
+  await waitForHeldPut();
+  assert.equal(await otherDevice('HELLO.X68', '* other device'), 200);
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('dialog', 'accept');
+  await d('click', 'Open');
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Opened HELLO.X68 from your account', 5000);
+  assert.equal(await d('read', 'editor'), '* other device');
+  await d('fill', 'css=#source-editor', '* other device\n* edited after Open');
+  await d('wait', '#status-text', 'Saved to your account', 5000);
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], '* other device\n* edited after Open');
+});
+
+test('Cloud Delete preserves a newer revision from another tab', async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('tab', 'new');
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('click', 'Open');
+  await d('wait', '#status-text', 'Opened HELLO.X68 from your account');
+  const edited = (await d('read', 'editor')) + '\n* saved in second tab';
+  await d('fill', 'css=#source-editor', edited);
+  await d('wait', '#status-text', 'Saved to your account');
+  await d('tab', '0');
+  await d('dialog', 'accept');
+  await d('click', 'Delete');
+  await panelStatus('The cloud file changed or no longer exists. Reopen the file list.');
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], edited);
+});
 
 // --- EASyBIN ----------------------------------------------------------------
 

@@ -13,6 +13,7 @@ export declare const ACTIONS: {
   switch: InPage<[n: number]>;
   answer: InPage<[text: string]>;
   cursor: InPage<[line: number]>;
+  cloud: InPage<[kind: string, arg: string]>;
 };
 export type IdeState = {
   ready: boolean; editorTab: boolean; simTab: boolean; startupError: boolean;
@@ -26,6 +27,9 @@ export type IdeState = {
   traceView: boolean; registers: string[]; sr: string | null; problemBadge: number; problemErrors: number;
   statusSourceCount: number; treeSourceCount: number; breakpointBadge: number; breakpointRows: number | null;
   memoryMismatch: string[];
+  accountControls: string[]; signedOutButton: boolean; cloudUser: string | null; cloudLoaded: boolean;
+  cloudOwners: Record<string, Record<string, string>> | null; cloudConflicts: number;
+  cloudAction: { kind: string; arg: string | null; file: string | null; ok: boolean; attempted: boolean; text: string | null; status: string | null } | null;
 };
 export declare const READERS: {
   ide: (document: Document, window: Window) => IdeState;

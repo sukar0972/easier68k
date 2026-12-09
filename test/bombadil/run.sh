@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage: test/bombadil/run.sh [time-limit] [extra bombadil args...]
 #
-# Builds the app without Clerk into a fresh work directory, serves it on an
-# ephemeral port (test/ide/serve.js), and runs the Bombadil spec against /app/.
+# Builds the test app (fake Clerk, in-memory cloud API) into a fresh work directory,
+# serves it on an ephemeral port (test/ide/serve.js), and runs the Bombadil spec against /app/.
 #   BOMBADIL_WORK=dir       parent for per-run work directories (default: $TMPDIR or /tmp)
 #   BOMBADIL_NO_SANDBOX=1   pass --no-sandbox to Chrome (containers, Ubuntu 24.04+ AppArmor)
 #   BOMBADIL_START_TIMEOUT  seconds to wait for the build and server (default 60)
@@ -37,7 +37,7 @@ if ! command -v chromium >/dev/null && ! command -v google-chrome >/dev/null && 
   mkdir -p "$work/bin" && ln -sf "$chrome" "$work/bin/chromium" && export PATH="$work/bin:$PATH"
 fi
 
-# Build without Clerk and serve it on a port the OS picks (shared with the drive CLI).
+# Build the test app and serve it on a port the OS picks (shared with the drive CLI).
 node test/ide/serve.js "$work" 2>"$work/server.log" &
 server=$!
 budget=${BOMBADIL_START_TIMEOUT:-60}
