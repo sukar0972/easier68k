@@ -68,3 +68,14 @@ test(`Classic fits desktop and mobile and steps through the example`, async ({ p
     await page.getByRole('button', { name: 'Close' }).click();
   }
 });
+
+test('the guide sidebar marks the section in view', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/docs/');
+  const sidebar = page.getByRole('navigation', { name: 'Guide sections' });
+  await expect(sidebar.locator('[aria-current]')).toHaveText('Your first program');
+  await sidebar.getByRole('link', { name: 'Input and output' }).click();
+  await expect(sidebar.locator('[aria-current]')).toHaveText('Input and output');
+  await page.getByText('My program never stops').click();
+  await expect(page.getByText('10 million instruction limit')).toBeVisible();
+});

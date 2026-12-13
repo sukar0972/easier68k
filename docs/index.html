@@ -7,6 +7,7 @@
   <meta name="description" content="How to write, assemble, run and debug a 68000 program in easier68k.">
   <link rel="stylesheet" href="/src/landing.css">
   <link rel="stylesheet" href="/src/pages.css">
+  <script type="module" src="/src/docs.js"></script>
 </head>
 <body>
   <header><nav class="wrap" aria-label="Main">
@@ -27,21 +28,43 @@
       <div class="label">Guide</div>
       <h1>Using easier68k</h1>
       <p>How to write a 68000 program, assemble it, step through it and keep your work. If you have used EASy68K on Windows, most of this will look familiar. The differences are listed near the end.</p>
+      <ul class="jump" aria-label="Start here">
+        <li><a href="#first-program"><b>New here?</b>Write and run your first program</a></li>
+        <li><a href="#running"><b>Debugging</b>Breakpoints, stepping and rewind</a></li>
+        <li><a href="#io"><b>TRAP #15</b>Task numbers for input and output</a></li>
+        <li><a href="#shortcuts"><b>Shortcuts</b>F9, F5, F10, F11 and the rest</a></li>
+      </ul>
     </div></div>
     <div class="wrap doc">
-      <nav class="toc" aria-label="On this page"><ol>
-        <li><a href="#first-program">Your first program</a></li>
-        <li><a href="#assembling">Assembling and fixing errors</a></li>
-        <li><a href="#running">Running and stepping</a></li>
-        <li><a href="#memory">Memory and the stack</a></li>
-        <li><a href="#io">Input and output</a></li>
-        <li><a href="#hardware">The hardware board</a></li>
-        <li><a href="#saving">Saving your work</a></li>
-        <li><a href="#easybin">EASyBIN</a></li>
-        <li><a href="#shortcuts">Keyboard shortcuts</a></li>
-        <li><a href="#differences">Differences from EASy68K</a></li>
-        <li><a href="#troubleshooting">Troubleshooting</a></li>
-      </ol></nav>
+      <nav class="toc" aria-label="Guide sections">
+        <p class="group">Getting started</p>
+        <ol>
+          <li><a href="#first-program">Your first program</a></li>
+          <li><a href="#assembling">Assembling and fixing errors</a></li>
+        </ol>
+        <p class="group">Debugging</p>
+        <ol>
+          <li><a href="#running">Running and stepping</a></li>
+          <li><a href="#memory">Memory and the stack</a></li>
+        </ol>
+        <p class="group">Programs</p>
+        <ol>
+          <li><a href="#io">Input and output</a></li>
+          <li><a href="#hardware">The hardware board</a></li>
+        </ol>
+        <p class="group">Files</p>
+        <ol>
+          <li><a href="#saving">Saving your work</a></li>
+          <li><a href="#easybin">EASyBIN</a></li>
+        </ol>
+        <p class="group">Reference</p>
+        <ol>
+          <li><a href="#shortcuts">Keyboard shortcuts</a></li>
+          <li><a href="#differences">Differences from EASy68K</a></li>
+          <li><a href="#troubleshooting">Troubleshooting</a></li>
+        </ol>
+        <a class="button primary" href="/app/">Open the editor</a>
+      </nav>
       <div class="prose">
 
         <section id="first-program">
@@ -118,7 +141,7 @@ MSG     DC.B    '5! = ',0
           <p>The panel on the right shows D0 to D7, A0 to A7, the status register and both stack pointers. Each register shows its hex value with the decimal value below it. Registers changed by the last step are highlighted. Click a register to type a new value.</p>
           <h3>Auto trace and the trace log</h3>
           <p>Tick Auto trace and Run steps through the program slowly, so you can watch the highlight move. The Trace tab records each instruction executed, newest first. Options → Simulator options sets the delay and how much history Rewind keeps.</p>
-          <div class="note">Editing the source unloads the program, so the simulator never runs stale code. Run (<kbd>F5</kbd>) assembles again for you. To step from the start instead, press <kbd>F9</kbd> first.</div>
+          <div class="note" role="note"><b>Note</b>Editing the source unloads the program, so the simulator never runs stale code. Run (<kbd>F5</kbd>) assembles again for you. To step from the start instead, press <kbd>F9</kbd> first.</div>
         </section>
 
         <section id="memory">
@@ -197,7 +220,7 @@ MSG     DC.B    '5! = ',0
             <li>If sign-in is available, sign in and use Cloud files to save a source file to your account and open it on another computer. Later edits to that file autosave to your account. Cloud files stores one source file at a time (plus its binary attachments if you tick the box), not the whole project. Use Export project to move a project with several files.</li>
           </ul>
           <p>A project can hold several <code>.X68</code> files. Use <code>INCLUDE</code> to pull one into another. Binary files added with Project → Add binary data are available to <code>INCBIN</code> and to the file tasks in <code>TRAP #15</code>.</p>
-          <div class="note">If you edit the same project in two tabs, the first tab to save wins. The other tab switches its label to "Not saved" and stops autosaving, so it can't overwrite that copy. Export anything you need from the stale tab, then reload it.</div>
+          <div class="note" role="note"><b>Note</b>If you edit the same project in two tabs, the first tab to save wins. The other tab switches its label to "Not saved" and stops autosaving, so it can't overwrite that copy. Export anything you need from the stale tab, then reload it.</div>
         </section>
 
         <section id="easybin">
@@ -212,21 +235,18 @@ MSG     DC.B    '5! = ',0
 
         <section id="shortcuts">
           <h2>Keyboard shortcuts</h2>
-          <table>
-            <thead><tr><th>Key</th><th>Action</th></tr></thead>
-            <tbody>
-              <tr><td><kbd>F9</kbd></td><td>Assemble</td></tr>
-              <tr><td><kbd>F5</kbd></td><td>Run or pause</td></tr>
-              <tr><td><kbd>F10</kbd></td><td>Step over</td></tr>
-              <tr><td><kbd>F11</kbd></td><td>Trace into</td></tr>
-              <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save</td></tr>
-              <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open files</td></tr>
-              <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find</td></tr>
-              <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Replace</td></tr>
-              <tr><td><kbd>Tab</kbd></td><td>Insert spaces in the editor</td></tr>
-              <tr><td><kbd>Esc</kbd></td><td>Leave full-screen output</td></tr>
-            </tbody>
-          </table>
+          <dl class="keys-grid">
+            <div><dt><kbd>F9</kbd></dt><dd>Assemble</dd></div>
+            <div><dt><kbd>F5</kbd></dt><dd>Run or pause</dd></div>
+            <div><dt><kbd>F10</kbd></dt><dd>Step over</dd></div>
+            <div><dt><kbd>F11</kbd></dt><dd>Trace into</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Open files</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>F</kbd></dt><dd>Find</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>H</kbd></dt><dd>Replace</dd></div>
+            <div><dt><kbd>Tab</kbd></dt><dd>Insert spaces in the editor</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Leave full-screen output</dd></div>
+          </dl>
           <p>On many laptops the F keys need <kbd>Fn</kbd> held down. If a key reloads the page or goes full screen instead, your browser got to it first. Use the buttons, which do the same thing.</p>
         </section>
 
@@ -243,16 +263,11 @@ MSG     DC.B    '5! = ',0
 
         <section id="troubleshooting">
           <h2>Troubleshooting</h2>
-          <h3>Run is greyed out</h3>
-          <p>Nothing is assembled, or you changed an option that needs a fresh assembly. Press <kbd>F9</kbd>.</p>
-          <h3>My program never stops</h3>
-          <p>Press Pause and look at where the highlighted line is. A missing <code>SIMHALT</code>, or a loop whose counter never reaches zero, are the usual causes. Options → 10 million instruction limit stops runaway programs automatically.</p>
-          <h3>The label says "Not saved"</h3>
-          <p>Another tab saved a newer copy of the project. If this tab has edits you want to keep, use File → Export project first. Then reload the tab.</p>
-          <h3>Sign in says it is unavailable</h3>
-          <p>The sign-in service didn't load, often because of a content blocker. Everything else still works and saves locally.</p>
-          <h3>Something else is wrong</h3>
-          <p><a href="https://github.com/sukar0972/easier68k/issues">Open an issue</a> with the program and what you expected to happen.</p>
+          <details><summary>Run is greyed out</summary><p>Nothing is assembled, or you changed an option that needs a fresh assembly. Press <kbd>F9</kbd>.</p></details>
+          <details><summary>My program never stops</summary><p>Press Pause and look at where the highlighted line is. A missing <code>SIMHALT</code>, or a loop whose counter never reaches zero, are the usual causes. Options → 10 million instruction limit stops runaway programs automatically.</p></details>
+          <details><summary>The label says "Not saved"</summary><p>Another tab saved a newer copy of the project. If this tab has edits you want to keep, use File → Export project first. Then reload the tab.</p></details>
+          <details><summary>Sign in says it is unavailable</summary><p>The sign-in service didn't load, often because of a content blocker. Everything else still works and saves locally.</p></details>
+          <details><summary>Something else is wrong</summary><p><a href="https://github.com/sukar0972/easier68k/issues">Open an issue</a> with the program and what you expected to happen.</p></details>
         </section>
 
       </div>
