@@ -1,0 +1,57 @@
+/* Docs and Features pages. Loaded after landing.css, which supplies the header, footer and buttons. */
+header a[aria-current="page"] { color:var(--blue); font-weight:bold }
+.page-head { background:linear-gradient(#fafafa,#f1f4f6); border-bottom:1px solid var(--line) }
+.page-head .wrap { padding:44px 0 36px }
+.page-head h1 { font-size:clamp(32px,3.4vw,44px); margin:12px 0 10px }
+.page-head p { font-size:17px; color:#53616b; max-width:62ch; margin:0 }
+
+/* Docs: table of contents beside the text. */
+.doc { display:grid; grid-template-columns:220px minmax(0,1fr); gap:48px; padding:40px 0 72px }
+.toc { position:sticky; top:20px; align-self:start; font-size:14px }
+.toc ol { padding:0; color:inherit; font:inherit; line-height:1.5 }
+.toc li { white-space:normal; counter-increment:none; margin:0 0 8px }
+.toc li:before { content:none }
+.toc a { color:#394854 }
+.toc a:hover { color:var(--blue) }
+.prose { max-width:760px }
+.prose section { padding-top:8px; margin-bottom:48px }
+.prose h2 { font-size:24px; letter-spacing:-.02em; margin:0 0 14px; padding-top:12px; border-top:1px solid var(--line) }
+.prose section:first-child h2 { border:0; padding-top:0 }
+.prose h3 { font-size:17px; margin:28px 0 8px }
+.prose p,.prose li { color:#3b4a55 }
+.prose ol,.prose ul { padding-left:22px; margin:0 0 16px; list-style:revert; color:inherit; font:inherit; line-height:1.6 }
+.prose ol li,.prose ul li { white-space:normal; counter-increment:none; margin-bottom:6px }
+.prose ol li:before,.prose ul li:before { content:none }
+code,pre { font:13.5px var(--mono) }
+code { background:var(--gray); border:1px solid #e1e6e9; border-radius:3px; padding:0 4px }
+pre { background:#1f2a30; color:#e6edf0; border-radius:5px; padding:14px 18px; overflow-x:auto; line-height:1.6 }
+pre code { background:none; border:0; padding:0; color:inherit }
+.note { border-left:3px solid var(--blue); background:#eef5f9; padding:10px 16px; margin:18px 0; border-radius:0 4px 4px 0 }
+table { border-collapse:collapse; width:100%; margin:12px 0 20px; font-size:14px }
+th,td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top }
+th { background:var(--gray); font-weight:bold; color:#27343e }
+td:first-child { white-space:nowrap }
+figure { margin:20px 0 24px }
+figure img { display:block; width:100%; height:auto; border:1px solid #aab8c2; border-radius:5px; box-shadow:0 6px 18px #213b5012 }
+figcaption { font-size:13px; color:#5b6b76; margin-top:8px }
+
+/* Features: alternating text and screenshot rows. */
+.tour { padding:24px 0 64px }
+.tour section { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:48px; align-items:center; padding:44px 0; border-bottom:1px solid var(--line) }
+.tour section:nth-child(even) > div { order:2 }
+.tour section:last-child { border:0 }
+.tour .plain { grid-template-columns:1fr 1fr; align-items:start }
+.tour section.plain > div { order:0 }
+.tour h2 { font-size:24px; letter-spacing:-.02em }
+.tour p { color:#495965; margin:0 0 12px }
+.tour figure { margin:0 }
+.tour .more { font-size:14px }
+.cta { text-align:center; padding:0 0 72px }
+.cta p { color:#53616b; margin:0 0 18px }
+
+@media(max-width:840px) {
+  .doc { display:block }
+  .toc { position:static; margin-bottom:28px; padding-bottom:16px; border-bottom:1px solid var(--line) }
+  .tour section { display:block }
+  .tour figure { margin-top:22px }
+}

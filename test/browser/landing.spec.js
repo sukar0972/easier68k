@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('the Classic landing opens the workbench and help', async ({ page }) => {
+test('the Classic landing opens the workbench, Docs and Features', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '68000 assembly in your browser.' })).toBeVisible();
   await page.getByRole('link', { name: 'Open editor', exact: true }).click();
@@ -8,7 +8,40 @@ test('the Classic landing opens the workbench and help', async ({ page }) => {
   await expect(page.locator('#source-editor')).toBeVisible();
   await page.goto('/');
   await page.getByRole('link', { name: 'Docs', exact: true }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page).toHaveURL(/\/docs\/$/);
+  await expect(page.getByRole('heading', { name: 'Using easier68k' })).toBeVisible();
+  await page.getByRole('link', { name: 'Features', exact: true }).click();
+  await expect(page).toHaveURL(/\/features\/$/);
+  await expect(page.getByRole('heading', { name: "What's in easier68k" })).toBeVisible();
+});
+
+test('the Docs and Features pages load every screenshot and link inside the site', async ({ page, request }) => {
+  for (const path of ['/docs/', '/features/']) {
+    await page.goto(path);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1280);
+    const images = page.locator('main img');
+    expect(await images.count()).toBeGreaterThan(0);
+    for (const img of await images.all()) {
+      await img.scrollIntoViewIfNeeded();
+      await expect.poll(() => img.evaluate(el => el.complete && el.naturalWidth)).toBeGreaterThan(0);
+    }
+    const hrefs = await page.locator('main a[href^="/"]').evaluateAll(links => links.map(a => a.getAttribute('href')));
+    for (const href of new Set(hrefs)) {
+      const [target, anchor] = href.split('#');
+      expect((await request.get(target)).ok(), href).toBe(true);
+      if (anchor) {
+        await page.goto(target);
+        await expect(page.locator(`#${anchor}`), href).toHaveCount(1);
+        await page.goto(path);
+      }
+    }
+  }
+  for (const path of ['/docs', '/features', '/app']) {
+    const response = await request.get(path, { maxRedirects: 0 });
+    expect(response.status()).toBe(301);
+    expect(response.headers().location).toBe(`${path}/`);
+  }
 });
 
 test(`Classic fits desktop and mobile and steps through the example`, async ({ page }) => {

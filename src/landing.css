@@ -70,7 +70,7 @@ dialog::backdrop { background:#10233466 }
 }
 @media(max-width:560px) {
   header nav { font-size:13px }
-  header a[href="#features"] { display:none }
+  header a[href="/features/"] { display:none }
   .brand { font-size:17px }
   .brand svg { display:none }
   header .button { padding:5px }

@@ -13,6 +13,8 @@ npm run dev
 
 Open the Vite URL and go to `/app/`. Press F9 to assemble, F5 to run or pause, F10 to step over, or F11 to trace into an instruction. Projects autosave in the browser and can be exported as JSON.
 
+The site also has a user guide at `/docs/` (`docs/index.html`) and a feature tour at `/features/` (`features/index.html`), both written for students. Their screenshots are in `public/docs/img/`. To retake one, load the matching program from `examples/docs/` with `npm run drive`, take a screenshot, and crop off the project sidebar and status bar (x 327 to 1280, from y 42).
+
 ## Build and deploy
 
 Run `npm run build` and serve `dist/` at the root of a static host, or run `npm start` to include the Node assembly API. The included Cloudflare Worker supports optional cloud saves using Clerk and D1. Configure `VITE_CLERK_PUBLISHABLE_KEY`, `CLERK_ISSUER`, and the D1 binding, then apply the database migrations before deploying.
