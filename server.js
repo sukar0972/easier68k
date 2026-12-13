@@ -19,15 +19,15 @@ export function createAppServer() {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405); res.end('Method not allowed'); return;
       }
-      let requested;
-      try { requested = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); }
+      let requested, url;
+      try { url = new URL(req.url, 'http://localhost'); requested = decodeURIComponent(url.pathname); }
       catch { res.writeHead(400); res.end('Invalid URL'); return; }
       let path = resolve(root, `.${requested}`);
       if (!path.startsWith(root + sep) && path !== root) {
         res.writeHead(403); res.end('Forbidden'); return;
       }
       if (['/app', '/docs', '/features'].includes(requested)) {
-        res.writeHead(301, { location: `${requested}/` }); res.end(); return;
+        res.writeHead(301, { location: `${requested}/${url.search}` }); res.end(); return;
       }
       await respondFile(res, path);
     } catch (error) {

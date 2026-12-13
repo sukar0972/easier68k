@@ -69,7 +69,7 @@ LOOP    MULU.W  D0,D1
 MSG     DC.B    '5! = ',0
         END     START</code></pre>
           <p>The layout matters. Labels start in the first column. Instructions and directives are indented by at least one space. A line that starts with <code>*</code> is a comment, and anything after <code>;</code> is a comment too. <code>ORG $1000</code> places the code at address $1000, and <code>END START</code> tells the simulator where to begin.</p>
-          <p>Press <kbd>F9</kbd> to assemble, then <kbd>F5</kbd> to run. The Simulator tab opens and the console prints <code>5! = 120</code>.</p>
+          <p>Press <kbd>F9</kbd> to assemble. Then click the Simulator tab and press <kbd>F5</kbd> to run. The console at the bottom prints <code>5! = 120</code>.</p>
           <figure>
             <img src="/docs/img/editor.png" alt="The editor showing FACTORIAL.X68 with line numbers, and the assembled listing in the build dock below" width="953" height="730">
             <figcaption>The editor after assembling. The listing in the build dock shows the address and machine code for each line.</figcaption>
@@ -118,7 +118,7 @@ MSG     DC.B    '5! = ',0
           <p>The panel on the right shows D0 to D7, A0 to A7, the status register and both stack pointers. Each register shows its hex value with the decimal value below it. Registers changed by the last step are highlighted. Click a register to type a new value.</p>
           <h3>Auto trace and the trace log</h3>
           <p>Tick Auto trace and Run steps through the program slowly, so you can watch the highlight move. The Trace tab records each instruction executed, newest first. Options → Simulator options sets the delay and how much history Rewind keeps.</p>
-          <div class="note">If you change the source while a program is loaded, press Reassemble (or <kbd>F9</kbd>) before running again. The simulator keeps running the old machine code until you do.</div>
+          <div class="note">Editing the source unloads the program, so the simulator never runs stale code. Run (<kbd>F5</kbd>) assembles again for you. To step from the start instead, press <kbd>F9</kbd> first.</div>
         </section>
 
         <section id="memory">
@@ -147,10 +147,10 @@ MSG     DC.B    '5! = ',0
               <tr><td>3</td><td>Print D1.L as a signed decimal number</td></tr>
               <tr><td>6</td><td>Print the character in D1.B</td></tr>
               <tr><td>4</td><td>Read a number from the keyboard into D1.L</td></tr>
-              <tr><td>2</td><td>Read a line of text into memory at A1. Its length goes in D1.W</td></tr>
+              <tr><td>2</td><td>Read a line of text, up to 79 characters, into memory at A1 with a zero after it. Its length goes in D1.L</td></tr>
               <tr><td>5</td><td>Read one character into D1.B</td></tr>
               <tr><td>11</td><td>Move the text cursor, or clear the screen with D1.W = $FF00</td></tr>
-              <tr><td>8</td><td>Time since midnight, in hundredths of a second, into D1.L</td></tr>
+              <tr><td>8</td><td>Time since midnight UTC, in hundredths of a second, into D1.L</td></tr>
               <tr><td>9</td><td>End the program</td></tr>
             </tbody>
           </table>
@@ -189,15 +189,15 @@ MSG     DC.B    '5! = ',0
 
         <section id="saving">
           <h2>Saving your work</h2>
-          <p>Projects save themselves in your browser as you type. The label at the top right says "Saved locally" when the latest text is stored. You can turn autosave off in Options → Editor options.</p>
+          <p>Projects save themselves in your browser as you type, and the label at the top right says "Saved locally". You can turn autosave off in Options → Editor options. If the browser refuses to store the project, for example because its storage is full, the status bar says so. Export the project straight away when you see that message.</p>
           <p>Browser storage belongs to one browser on one computer. Clearing site data, or using a private window, can lose it. So keep a copy somewhere else:</p>
           <ul>
             <li>File → Export project saves every file in the project as one <code>.easy68k.json</code> file. File → Open project brings it back.</li>
             <li>The download icon next to a file saves that <code>.X68</code>. Download all saves them as a zip.</li>
-            <li>If sign-in is available, sign in and use Cloud files to save the project to your account and open it on another computer. Later edits to a cloud file autosave to your account.</li>
+            <li>If sign-in is available, sign in and use Cloud files to save a source file to your account and open it on another computer. Later edits to that file autosave to your account. Cloud files stores one source file at a time (plus its binary attachments if you tick the box), not the whole project. Use Export project to move a project with several files.</li>
           </ul>
           <p>A project can hold several <code>.X68</code> files. Use <code>INCLUDE</code> to pull one into another. Binary files added with Project → Add binary data are available to <code>INCBIN</code> and to the file tasks in <code>TRAP #15</code>.</p>
-          <div class="note">If you edit the same project in two tabs, the second tab to save wins. The other tab switches its label to "Not saved" and stops autosaving, so it can't overwrite your newer work. Export anything you need from that tab, then reload it.</div>
+          <div class="note">If you edit the same project in two tabs, the first tab to save wins. The other tab switches its label to "Not saved" and stops autosaving, so it can't overwrite that copy. Export anything you need from the stale tab, then reload it.</div>
         </section>
 
         <section id="easybin">
@@ -232,7 +232,7 @@ MSG     DC.B    '5! = ',0
 
         <section id="differences">
           <h2>Differences from EASy68K</h2>
-          <p>The assembler and simulator are ports of EASy68K 5.16. The test suite checks them against the original Edit68K and Sim68K code, built from the Windows sources: same S-records, same listings, same register and memory state after every instruction. Programs written for EASy68K should assemble and run without changes. What does differ:</p>
+          <p>The assembler and simulator are ports of EASy68K 5.16. The test suite builds the original Edit68K and Sim68K from the Windows sources and compares results on a set of test programs: the same S-records and listings, and the same registers and memory writes after every instruction. Input, output and graphics run in the browser and are tested separately. Programs written for EASy68K should assemble and run without changes. What does differ:</p>
           <ul>
             <li>Files live in the browser or your account, not on disk. The <code>TRAP #15</code> file tasks read and write the project's data files instead.</li>
             <li>Printer output, font changes and the text-window size tasks (10, 21, 22, 25, 60 and 62) do nothing.</li>

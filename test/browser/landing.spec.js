@@ -42,6 +42,10 @@ test('the Docs and Features pages load every screenshot and link inside the site
     expect(response.status()).toBe(301);
     expect(response.headers().location).toBe(`${path}/`);
   }
+  for (const path of ['/app?sign-in', '/app?help=quick']) {
+    const response = await request.get(path, { maxRedirects: 0 });
+    expect(response.headers().location).toBe(path.replace('?', '/?'));
+  }
 });
 
 test(`Classic fits desktop and mobile and steps through the example`, async ({ page }) => {
