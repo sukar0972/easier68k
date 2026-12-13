@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Guide · easier68k</title>
+  <meta name="description" content="How to write, assemble, run and debug a 68000 program in easier68k.">
+  <link rel="stylesheet" href="/src/landing.css">
+  <link rel="stylesheet" href="/src/pages.css">
+  <script type="module" src="/src/docs.js"></script>
+</head>
+<body>
+  <header><nav class="wrap" aria-label="Main">
+    <a class="brand" href="/">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+        <path stroke="currentColor" stroke-width="26" stroke-dasharray="2 3" d="M5 16h22M16 5v22"/>
+        <rect x="5" y="5" width="22" height="22" rx="2" fill="currentColor"/>
+        <path stroke="white" fill="none" stroke-width="2" d="m10 11 5 5-5 5m7 0h6"/>
+      </svg>easier<span>68k</span>
+    </a>
+    <a href="/features/">Features</a>
+    <a href="/docs/" aria-current="page">Docs</a>
+    <a class="signin" href="/app/?sign-in">Sign in</a>
+    <a class="button" href="/app/">Open editor</a>
+  </nav></header>
+  <main>
+    <div class="page-head"><div class="wrap">
+      <div class="label">Guide</div>
+      <h1>Using easier68k</h1>
+      <p>How to write a 68000 program, assemble it, step through it and keep your work. If you have used EASy68K on Windows, most of this will look familiar. The differences are listed near the end.</p>
+      <ul class="jump" aria-label="Start here">
+        <li><a href="#first-program"><b>New here?</b>Write and run your first program</a></li>
+        <li><a href="#running"><b>Debugging</b>Breakpoints, stepping and rewind</a></li>
+        <li><a href="#io"><b>TRAP #15</b>Task numbers for input and output</a></li>
+        <li><a href="#shortcuts"><b>Shortcuts</b>F9, F5, F10, F11 and the rest</a></li>
+      </ul>
+    </div></div>
+    <div class="wrap doc">
+      <nav class="toc" aria-label="Guide sections">
+        <p class="group">Getting started</p>
+        <ol>
+          <li><a href="#first-program">Your first program</a></li>
+          <li><a href="#assembling">Assembling and fixing errors</a></li>
+        </ol>
+        <p class="group">Debugging</p>
+        <ol>
+          <li><a href="#running">Running and stepping</a></li>
+          <li><a href="#memory">Memory and the stack</a></li>
+        </ol>
+        <p class="group">Programs</p>
+        <ol>
+          <li><a href="#io">Input and output</a></li>
+          <li><a href="#hardware">The hardware board</a></li>
+        </ol>
+        <p class="group">Files</p>
+        <ol>
+          <li><a href="#saving">Saving your work</a></li>
+          <li><a href="#easybin">EASyBIN</a></li>
+        </ol>
+        <p class="group">Reference</p>
+        <ol>
+          <li><a href="#shortcuts">Keyboard shortcuts</a></li>
+          <li><a href="#differences">Differences from EASy68K</a></li>
+          <li><a href="#troubleshooting">Troubleshooting</a></li>
+        </ol>
+        <a class="button primary" href="/app/">Open the editor</a>
+      </nav>
+      <div class="prose">
+
+        <section id="first-program">
+          <h2>Your first program</h2>
+          <p>Open the <a href="/app/">editor</a>. The first time you visit, it loads a short Hello program. You don't need an account. Your work is saved in this browser as you type.</p>
+          <p>Replace the demo with this, or type it into a new file (File → New source):</p>
+<pre><code>* Compute N! with a subroutine and print the result
+        ORG     $1000
+START   MOVE.W  #5,D0           ; N
+        BSR     FACT            ; D1 = N!
+        LEA     MSG,A1
+        MOVEQ   #14,D0          ; print the label
+        TRAP    #15
+        MOVEQ   #3,D0           ; print D1 as a number
+        TRAP    #15
+        SIMHALT
+
+* FACT: D0.W = N in, D1.L = N! out
+FACT    MOVEQ   #1,D1
+LOOP    MULU.W  D0,D1
+        SUBQ.W  #1,D0
+        BNE     LOOP
+        RTS
+
+MSG     DC.B    '5! = ',0
+        END     START</code></pre>
+          <p>The layout matters. Labels start in the first column. Instructions and directives are indented by at least one space. A line that starts with <code>*</code> is a comment, and anything after <code>;</code> is a comment too. <code>ORG $1000</code> places the code at address $1000, and <code>END START</code> tells the simulator where to begin.</p>
+          <p>Press <kbd>F9</kbd> to assemble. Then click the Simulator tab and press <kbd>F5</kbd> to run. The console at the bottom prints <code>5! = 120</code>.</p>
+          <figure>
+            <img src="/docs/img/editor.png" alt="The editor showing FACTORIAL.X68 with line numbers, and the assembled listing in the build dock below" width="953" height="730">
+            <figcaption>The editor after assembling. The listing in the build dock shows the address and machine code for each line.</figcaption>
+          </figure>
+        </section>
+
+        <section id="assembling">
+          <h2>Assembling and fixing errors</h2>
+          <p>Assemble with <kbd>F9</kbd>, the green Assemble button, or Project → Assemble. The status bar says how many bytes were produced. If something is wrong, the Problems tab lists each error with its file and line. Click a row to jump to that line.</p>
+          <figure>
+            <img src="/docs/img/problems.png" alt="The Problems tab listing two errors: Invalid size code on line 3 and Undefined symbol on line 5" width="953" height="410">
+            <figcaption><code>MOVE.Q</code> is not a real size, and <code>FINISH</code> is never defined. Both are reported with their line numbers.</figcaption>
+          </figure>
+          <p>The other tabs in the build dock show what the assembler made:</p>
+          <ul>
+            <li>Listing: each source line with its address and machine code. This is the same <code>.L68</code> file EASy68K writes.</li>
+            <li>S-record: the program as Motorola S-records (<code>.S68</code>), the format Sim68K and most ROM tools load.</li>
+            <li>Symbols: every label and its value.</li>
+          </ul>
+          <p>Export downloads whichever one is showing. Warnings and suggestions can be turned off in Options → Assembler options if you only want errors.</p>
+          <p>The assembler handles macros, structured <code>IF</code>/<code>WHILE</code>/<code>FOR</code> blocks, conditional assembly, <code>INCLUDE</code> and <code>INCBIN</code>. Help → Instruction set lists the directives.</p>
+        </section>
+
+        <section id="running">
+          <h2>Running and stepping</h2>
+          <p>Everything for running a program is on the Simulator tab. You need to assemble first. Until you do, Run is disabled and the tab offers to assemble for you.</p>
+          <figure>
+            <img src="/docs/img/simulator.png" alt="The Simulator tab paused inside the factorial loop. A breakpoint dot is set on line 14, line 16 is highlighted, and D0 is highlighted in the register panel because it just changed" width="953" height="730">
+            <figcaption>Paused inside <code>FACT</code>. The red dot is a breakpoint, the highlighted line runs next, and D0 is yellow because the last step changed it.</figcaption>
+          </figure>
+          <table>
+            <thead><tr><th>Button</th><th>Key</th><th>What it does</th></tr></thead>
+            <tbody>
+              <tr><td>Run / Pause</td><td><kbd>F5</kbd></td><td>Runs until <code>SIMHALT</code>, a breakpoint, an error or input. Click again to pause.</td></tr>
+              <tr><td>Trace into</td><td><kbd>F11</kbd></td><td>Runs exactly one instruction. Follows <code>BSR</code> and <code>JSR</code> into the subroutine.</td></tr>
+              <tr><td>Step over</td><td><kbd>F10</kbd></td><td>Like Trace into, but runs a whole subroutine call and stops after it returns.</td></tr>
+              <tr><td>Run to cursor</td><td></td><td>Runs until the line your editor cursor is on.</td></tr>
+              <tr><td>Rewind</td><td></td><td>Undoes the last instruction: registers, flags, memory and console output all go back.</td></tr>
+              <tr><td>Reload</td><td></td><td>Starts the program over from its entry point.</td></tr>
+            </tbody>
+          </table>
+          <p>Rewind is the one to get used to. When a loop does something odd, you can step backwards to the instruction that went wrong instead of reloading and counting steps again.</p>
+          <h3>Breakpoints</h3>
+          <p>Click the dot to the left of a line number, in the editor or the simulator's source view, to set a breakpoint. Run stops before that line executes. The Breakpoints tab lists them all. Breakpoints follow their line when you insert or delete code above them, and they are saved with the project.</p>
+          <h3>Registers and flags</h3>
+          <p>The panel on the right shows D0 to D7, A0 to A7, the status register and both stack pointers. Each register shows its hex value with the decimal value below it. Registers changed by the last step are highlighted. Click a register to type a new value.</p>
+          <h3>Auto trace and the trace log</h3>
+          <p>Tick Auto trace and Run steps through the program slowly, so you can watch the highlight move. The Trace tab records each instruction executed, newest first. Options → Simulator options sets the delay and how much history Rewind keeps.</p>
+          <div class="note" role="note"><b>Note</b>Editing the source unloads the program, so the simulator never runs stale code. Run (<kbd>F5</kbd>) assembles again for you. To step from the start instead, press <kbd>F9</kbd> first.</div>
+        </section>
+
+        <section id="memory">
+          <h2>Memory and the stack</h2>
+          <p>The Memory tab shows memory as hex bytes with an ASCII column. Type an address and press Go, or page with the Row and Page buttons. With Live ticked, the view updates as the program runs.</p>
+          <figure>
+            <img src="/docs/img/memory.png" alt="The Memory tab at address 001000, showing the factorial program's machine code bytes and the string 5! = in the ASCII column" width="953" height="730">
+            <figcaption>The factorial program at $1000. The <code>MSG</code> string is visible at the end of the third row.</figcaption>
+          </figure>
+          <p>Click any byte to change it. Edits go into the rewind history like any other change. Fill sets a range to one byte value, Copy puts the visible rows on the clipboard, and Save range downloads a block of memory as a binary file.</p>
+          <p>The Stack tab follows A7. It shows the words around the stack pointer and a list of subroutine calls that haven't returned yet, which is handy when an <code>RTS</code> lands somewhere unexpected.</p>
+          <figure>
+            <img src="/docs/img/stack.png" alt="The Stack tab showing stack pointer FFFFFC, one call frame, and the return address 1008 on the stack. The call stack lists FACT" width="953" height="730">
+            <figcaption>Inside <code>FACT</code>: one call frame, with the return address $1008 on the stack.</figcaption>
+          </figure>
+        </section>
+
+        <section id="io">
+          <h2>Input and output</h2>
+          <p>Programs talk to the outside world through <code>TRAP #15</code>. Put the task number in D0, set up the other registers, and execute <code>TRAP #15</code>. These are the tasks you'll use most:</p>
+          <table>
+            <thead><tr><th>D0</th><th>Task</th></tr></thead>
+            <tbody>
+              <tr><td>13</td><td>Print the zero-terminated string at A1, then a new line</td></tr>
+              <tr><td>14</td><td>Print the zero-terminated string at A1, no new line</td></tr>
+              <tr><td>3</td><td>Print D1.L as a signed decimal number</td></tr>
+              <tr><td>6</td><td>Print the character in D1.B</td></tr>
+              <tr><td>4</td><td>Read a number from the keyboard into D1.L</td></tr>
+              <tr><td>2</td><td>Read a line of text, up to 79 characters, into memory at A1 with a zero after it. Its length goes in D1.L</td></tr>
+              <tr><td>5</td><td>Read one character into D1.B</td></tr>
+              <tr><td>11</td><td>Move the text cursor, or clear the screen with D1.W = $FF00</td></tr>
+              <tr><td>8</td><td>Time since midnight UTC, in hundredths of a second, into D1.L</td></tr>
+              <tr><td>9</td><td>End the program</td></tr>
+            </tbody>
+          </table>
+          <p>When a program asks for input, the simulator status changes to "Waiting for input" and a box appears under the console. Type your answer and press <kbd>Enter</kbd>.</p>
+          <figure>
+            <img src="/docs/img/input.png" alt="The simulator waiting for input. The console shows Enter a number: and the input box at the bottom contains 21" width="953" height="730">
+            <figcaption>Task 4 waiting for a number. After Enter, the program continues with 21 in D1.</figcaption>
+          </figure>
+          <h3>Graphics</h3>
+          <p>The Output tab has a text window and a drawing canvas. Graphics tasks work as they do in EASy68K. A few to start with: 80 sets the pen colour and 81 the fill colour (both from D1, as <code>$00BBGGRR</code>), 84 draws a line, 87 a filled rectangle and 88 a filled ellipse, each with corners in D1 to D4. Task 33 can make the output full screen. Press <kbd>Esc</kbd> to leave it.</p>
+          <figure>
+            <img src="/docs/img/output.png" alt="The Output tab with a blue rectangle, an orange circle and a line drawn on the black canvas" width="953" height="730">
+            <figcaption>A rectangle, an ellipse and a line from <code>examples/docs/shapes.X68</code>.</figcaption>
+          </figure>
+          <p>Keys pressed while the Simulator tab has focus go to your program, so tasks 7 and 19 can poll the keyboard. Task 61 reads the mouse position over the canvas.</p>
+        </section>
+
+        <section id="hardware">
+          <h2>The hardware board</h2>
+          <p>The Hardware tab is a virtual I/O board with toggle switches, push buttons, eight LEDs and a seven-segment display. Your program reaches them through memory-mapped addresses:</p>
+          <table>
+            <thead><tr><th>Address</th><th>Device</th></tr></thead>
+            <tbody>
+              <tr><td>$E00000 to $E0000E</td><td>Seven-segment digits, one segment mask in every second byte</td></tr>
+              <tr><td>$E00010</td><td>LEDs, one bit per LED</td></tr>
+              <tr><td>$E00012</td><td>Toggle switches</td></tr>
+              <tr><td>$E00014</td><td>Push buttons (active low: a pressed button reads 0)</td></tr>
+            </tbody>
+          </table>
+          <figure>
+            <img src="/docs/img/hardware.png" alt="The Hardware tab showing eight toggle switches, eight push buttons, LED outputs, a seven-segment display and IRQ buttons 1 to 7" width="953" height="570">
+            <figcaption>Bits are numbered 7 on the left to 0 on the right.</figcaption>
+          </figure>
+          <p>The IRQ buttons raise hardware interrupts. They only work after you turn on Options → Enable exceptions and reassemble.</p>
+        </section>
+
+        <section id="saving">
+          <h2>Saving your work</h2>
+          <p>Projects save themselves in your browser as you type, and the label at the top right says "Saved locally". You can turn autosave off in Options → Editor options. If the browser refuses to store the project, for example because its storage is full, the status bar says so. Export the project straight away when you see that message.</p>
+          <p>Browser storage belongs to one browser on one computer. Clearing site data, or using a private window, can lose it. So keep a copy somewhere else:</p>
+          <ul>
+            <li>File → Export project saves every file in the project as one <code>.easy68k.json</code> file. File → Open project brings it back.</li>
+            <li>The download icon next to a file saves that <code>.X68</code>. Download all saves them as a zip.</li>
+            <li>If sign-in is available, sign in and use Cloud files to save a source file to your account and open it on another computer. Later edits to that file autosave to your account. Cloud files stores one source file at a time (plus its binary attachments if you tick the box), not the whole project. Use Export project to move a project with several files.</li>
+          </ul>
+          <p>A project can hold several <code>.X68</code> files. Use <code>INCLUDE</code> to pull one into another. Binary files added with Project → Add binary data are available to <code>INCBIN</code> and to the file tasks in <code>TRAP #15</code>.</p>
+          <div class="note" role="note"><b>Note</b>If you edit the same project in two tabs, the first tab to save wins. The other tab switches its label to "Not saved" and stops autosaving, so it can't overwrite that copy. Export anything you need from the stale tab, then reload it.</div>
+        </section>
+
+        <section id="easybin">
+          <h2>EASyBIN</h2>
+          <p>EASyBIN converts between S-records and raw binary. You only need it if you are preparing code for real hardware, such as an EPROM programmer.</p>
+          <figure>
+            <img src="/docs/img/easybin.png" alt="The EASyBIN tab with the factorial S-record loaded: start 001000, end 001029, 42 bytes, and a hex byte grid" width="953" height="430">
+            <figcaption>The factorial program's S-record loaded into EASyBIN.</figcaption>
+          </figure>
+          <p>Open a <code>.S68</code> or binary file, or paste S-records and press Load S-record. You can edit bytes, change the start, entry and end addresses, pick S1, S2 or S3 output, and split the image into 2 or 4 byte lanes for chips that are wired in parallel. Then export S-records, a binary, or the split files.</p>
+        </section>
+
+        <section id="shortcuts">
+          <h2>Keyboard shortcuts</h2>
+          <dl class="keys-grid">
+            <div><dt><kbd>F9</kbd></dt><dd>Assemble</dd></div>
+            <div><dt><kbd>F5</kbd></dt><dd>Run or pause</dd></div>
+            <div><dt><kbd>F10</kbd></dt><dd>Step over</dd></div>
+            <div><dt><kbd>F11</kbd></dt><dd>Trace into</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Open files</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>F</kbd></dt><dd>Find</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>H</kbd></dt><dd>Replace</dd></div>
+            <div><dt><kbd>Tab</kbd></dt><dd>Insert spaces in the editor</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Leave full-screen output</dd></div>
+          </dl>
+          <p>On many laptops the F keys need <kbd>Fn</kbd> held down. If a key reloads the page or goes full screen instead, your browser got to it first. Use the buttons, which do the same thing.</p>
+        </section>
+
+        <section id="differences">
+          <h2>Differences from EASy68K</h2>
+          <p>The assembler and simulator are ports of EASy68K 5.16. The test suite builds the original Edit68K and Sim68K from the Windows sources and compares results on a set of test programs: the same S-records and listings, and the same registers and memory writes after every instruction. Input, output and graphics run in the browser and are tested separately. Programs written for EASy68K should assemble and run without changes. What does differ:</p>
+          <ul>
+            <li>Files live in the browser or your account, not on disk. The <code>TRAP #15</code> file tasks read and write the project's data files instead.</li>
+            <li>Printer output, font changes and the text-window size tasks (10, 21, 22, 25, 60 and 62) do nothing.</li>
+            <li>68020 assembly (Options) lets the assembler emit bit-field instructions for export. The simulator still runs 68000 code only.</li>
+            <li>Rewind, the trace log and Run to cursor are additions. EASy68K doesn't have them.</li>
+          </ul>
+        </section>
+
+        <section id="troubleshooting">
+          <h2>Troubleshooting</h2>
+          <details><summary>Run is greyed out</summary><p>Nothing is assembled, or you changed an option that needs a fresh assembly. Press <kbd>F9</kbd>.</p></details>
+          <details><summary>My program never stops</summary><p>Press Pause and look at where the highlighted line is. A missing <code>SIMHALT</code>, or a loop whose counter never reaches zero, are the usual causes. Options → 10 million instruction limit stops runaway programs automatically.</p></details>
+          <details><summary>The label says "Not saved"</summary><p>Another tab saved a newer copy of the project. If this tab has edits you want to keep, use File → Export project first. Then reload the tab.</p></details>
+          <details><summary>Sign in says it is unavailable</summary><p>The sign-in service didn't load, often because of a content blocker. Everything else still works and saves locally.</p></details>
+          <details><summary>Something else is wrong</summary><p><a href="https://github.com/sukar0972/easier68k/issues">Open an issue</a> with the program and what you expected to happen.</p></details>
+        </section>
+
+      </div>
+    </div>
+  </main>
+  <footer><div class="wrap">
+    <div><strong>easier68k</strong> · Based on <a href="https://github.com/ProfKelly/EASy68K">EASy68K 5.16</a></div>
+    <a href="https://github.com/sukar0972/easier68k">GitHub</a>
+    <a href="https://github.com/sukar0972/easier68k/issues">Report an issue</a>
+    <a href="https://github.com/sukar0972/easier68k/blob/main/License.txt">GPL license</a>
+  </div></footer>
+</body>
+</html>

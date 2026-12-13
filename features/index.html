@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Features · easier68k</title>
+  <meta name="description" content="The editor, assembler, simulator and tools in easier68k, with screenshots.">
+  <link rel="stylesheet" href="/src/landing.css">
+  <link rel="stylesheet" href="/src/pages.css">
+</head>
+<body>
+  <header><nav class="wrap" aria-label="Main">
+    <a class="brand" href="/">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+        <path stroke="currentColor" stroke-width="26" stroke-dasharray="2 3" d="M5 16h22M16 5v22"/>
+        <rect x="5" y="5" width="22" height="22" rx="2" fill="currentColor"/>
+        <path stroke="white" fill="none" stroke-width="2" d="m10 11 5 5-5 5m7 0h6"/>
+      </svg>easier<span>68k</span>
+    </a>
+    <a href="/features/" aria-current="page">Features</a>
+    <a href="/docs/">Docs</a>
+    <a class="signin" href="/app/?sign-in">Sign in</a>
+    <a class="button" href="/app/">Open editor</a>
+  </nav></header>
+  <main>
+    <div class="page-head"><div class="wrap">
+      <div class="label">Features</div>
+      <h1>What's in easier68k</h1>
+      <p>An editor, the EASy68K assembler and simulator, and the EASyBIN file tool, all in one browser tab. It runs in any current desktop browser, so there is nothing to install.</p>
+    </div></div>
+    <div class="wrap tour">
+
+      <section>
+        <div>
+          <h2>Editor and assembler</h2>
+          <p>Write EASy68K syntax with line numbers, find and replace, and comment toggling. Keep several source files in one project and pull them together with <code>INCLUDE</code>.</p>
+          <p>Press <kbd>F9</kbd> and the build dock shows the listing, S-records and symbol table. Export them as <code>.L68</code>, <code>.S68</code> and <code>.SYM</code> files.</p>
+          <p class="more"><a href="/docs/#first-program">Write your first program</a></p>
+        </div>
+        <figure><img src="/docs/img/editor.png" alt="The editor with a factorial program and its assembled listing" width="953" height="730" loading="lazy"></figure>
+      </section>
+
+      <section>
+        <div>
+          <h2>Errors you can click</h2>
+          <p>Each assembler error and warning appears in the Problems tab with its file and line. Click one to jump straight to the line. The messages are the ones EASy68K prints, so they match what your course notes describe.</p>
+          <p class="more"><a href="/docs/#assembling">Assembling and fixing errors</a></p>
+        </div>
+        <figure><img src="/docs/img/problems.png" alt="The Problems tab listing an invalid size code and an undefined symbol" width="953" height="410" loading="lazy"></figure>
+      </section>
+
+      <section>
+        <div>
+          <h2>A simulator you can rewind</h2>
+          <p>Run, trace into, step over, or run to the line under your cursor. Set breakpoints from the gutter. Registers that changed on the last step are highlighted.</p>
+          <p>Went one step too far? Rewind undoes it, including memory writes and console output. You don't have to reload and count your way back.</p>
+          <p class="more"><a href="/docs/#running">Running and stepping</a></p>
+        </div>
+        <figure><img src="/docs/img/simulator.png" alt="The simulator paused at a breakpoint inside a loop, with changed registers highlighted" width="953" height="730" loading="lazy"></figure>
+      </section>
+
+      <section>
+        <div>
+          <h2>Memory and stack views</h2>
+          <p>Browse memory as hex and ASCII, edit any byte, fill a range or save it as a binary. The stack view follows A7 and lists the subroutine calls that haven't returned, so a bad <code>RTS</code> is easy to spot.</p>
+          <p class="more"><a href="/docs/#memory">Memory and the stack</a></p>
+        </div>
+        <figure><img src="/docs/img/memory.png" alt="The memory view at address 1000, showing a program's machine code and a string" width="953" height="730" loading="lazy"></figure>
+      </section>
+
+      <section>
+        <div>
+          <h2>Text, input and graphics</h2>
+          <p><code>TRAP #15</code> works as it does in EASy68K. Programs print text, read numbers and characters, poll the keyboard and mouse, and draw lines, rectangles and ellipses on the output canvas.</p>
+          <p class="more"><a href="/docs/#io">Input and output</a></p>
+        </div>
+        <figure><img src="/docs/img/output.png" alt="A rectangle, an ellipse and a line drawn on the output canvas" width="953" height="730" loading="lazy"></figure>
+      </section>
+
+      <section>
+        <div>
+          <h2>Sim68K hardware board</h2>
+          <p>Toggle switches, push buttons, LEDs and a seven-segment display, mapped to the same addresses as in Sim68K. The IRQ buttons raise interrupts for programs that handle exceptions.</p>
+          <p class="more"><a href="/docs/#hardware">The hardware board</a></p>
+        </div>
+        <figure><img src="/docs/img/hardware.png" alt="The virtual I/O board with switches, buttons, LEDs and a seven-segment display" width="953" height="570" loading="lazy"></figure>
+      </section>
+
+      <section>
+        <div>
+          <h2>EASyBIN</h2>
+          <p>Convert between S-records and binary files, edit bytes, set address ranges, and split an image into byte lanes for EPROMs wired in parallel.</p>
+          <p class="more"><a href="/docs/#easybin">EASyBIN</a></p>
+        </div>
+        <figure><img src="/docs/img/easybin.png" alt="EASyBIN with an S-record loaded and its bytes in a grid" width="953" height="430" loading="lazy"></figure>
+      </section>
+
+      <section class="plain">
+        <div>
+          <h2>Saving and moving projects</h2>
+          <p>Projects autosave in your browser without an account. Export a project as one JSON file, or download the sources as a zip. Signed in, you can also save source files to your account and open them on any computer.</p>
+          <p class="more"><a href="/docs/#saving">Saving your work</a></p>
+        </div>
+        <div>
+          <h2>Checked against the original</h2>
+          <p>The assembler and simulator are ports of EASy68K 5.16. Tests build the original Edit68K and Sim68K from their C++ sources and run the same programs through both: same S-records and listings, and the same registers, flags and memory writes after every instruction.</p>
+          <p class="more"><a href="/docs/#differences">Differences from EASy68K</a></p>
+        </div>
+      </section>
+
+    </div>
+    <div class="cta">
+      <p>No installation, and no account needed.</p>
+      <a class="button primary" href="/app/">Open the editor <span aria-hidden="true">→</span></a>
+    </div>
+  </main>
+  <footer><div class="wrap">
+    <div><strong>easier68k</strong> · Based on <a href="https://github.com/ProfKelly/EASy68K">EASy68K 5.16</a></div>
+    <a href="https://github.com/sukar0972/easier68k">GitHub</a>
+    <a href="https://github.com/sukar0972/easier68k/issues">Report an issue</a>
+    <a href="https://github.com/sukar0972/easier68k/blob/main/License.txt">GPL license</a>
+  </div></footer>
+</body>
+</html>
