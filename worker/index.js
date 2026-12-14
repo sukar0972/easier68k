@@ -13,6 +13,12 @@ const mib = bytes => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 // checkpoint of ordinary saves at most every HISTORY_CHECKPOINT_MS.
 export const HISTORY_KEEP = 5;
 export const HISTORY_CHECKPOINT_MS = 15 * 60 * 1000;
+// An attachment size counts only while it was measured for the current attachment set
+// (migration 0006). Sets saved by an earlier Worker are measured from storage, at most
+// MEASURE_PER_REQUEST per request to stay within D1's per-request query limit.
+const UNMEASURED = 'attachment_key IS NOT NULL AND attachment_measured_key IS NOT attachment_key';
+const ATTACHED = 'CASE WHEN attachment_key IS NOT NULL AND attachment_measured_key IS attachment_key THEN attachment_bytes ELSE 0 END';
+const MEASURE_PER_REQUEST = 10;
 const jwksByIssuer = new Map();
 const headers = { 'Cache-Control': 'no-store' };
 const reply = (value, status = 200) => Response.json(value, { status, headers });
@@ -71,7 +77,7 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     const usage = await db.prepare(`
       SELECT (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ?) AS files,
              (SELECT coalesce(sum(${BYTES}), 0) FROM source_file_history WHERE owner_id = ?) AS history,
-             (SELECT coalesce(sum(attachment_bytes), 0) FROM source_files WHERE owner_id = ?) AS attachments
+             (SELECT coalesce(sum(${ATTACHED}), 0) FROM source_files WHERE owner_id = ?) AS attachments
     `).bind(owner, owner, owner).first();
     return reply({ files: results, usage: {
       source: usage.files + usage.history, history: usage.history, sourceLimit: MAX_ACCOUNT_SOURCE_BYTES,
@@ -128,11 +134,15 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
   if (!create && !version) return error('A file revision is required.', 428);
 
   if (request.method === 'DELETE') {
-    const deleted = await db.prepare(
-      'DELETE FROM source_files WHERE owner_id = ? AND name = ? AND version = ? RETURNING attachment_key AS attachmentKey'
-    ).bind(owner, name, version).first();
+    // One transaction: the history goes only with the revision deleted here, never with
+    // a file created again under the same name meanwhile. Attachments go after commit.
+    const [{ results: [deleted] = [] }] = await db.batch([
+      db.prepare('DELETE FROM source_files WHERE owner_id = ? AND name = ? AND version = ? RETURNING attachment_key AS attachmentKey')
+        .bind(owner, name, version),
+      db.prepare(`DELETE FROM source_file_history WHERE owner_id = ? AND name = ?
+        AND NOT EXISTS (SELECT 1 FROM source_files WHERE owner_id = ? AND name = ?)`).bind(owner, name, owner, name),
+    ]);
     if (deleted?.attachmentKey) await removeAttachment(env, deleted.attachmentKey);
-    if (deleted) await db.prepare('DELETE FROM source_file_history WHERE owner_id = ? AND name = ?').bind(owner, name).run();
     return deleted
       ? new Response(null, { status: 204, headers })
       : error('The cloud file changed or no longer exists. Reopen the file list.', 409);
@@ -183,43 +193,61 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     }
   }
   const updatedAt = Date.now();
-  let keptHistory = false;
-  if (!create) {
-    // Keep the copy this write replaces. If the write then loses a race, the kept row is
-    // the current version, which the history listing leaves out.
-    const reviewed = request.headers.get('X-Replace-Reviewed') === '1';
-    keptHistory = (await db.prepare(`
+  const reviewed = request.headers.get('X-Replace-Reviewed') === '1';
+  const write = create
+    ? db.prepare(`
+        INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes, attachment_measured_key)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE (SELECT count(*) FROM source_files WHERE owner_id = ?) < ? AND ${WITHIN_BUDGETS}
+        ON CONFLICT(owner_id, name) DO NOTHING
+      `).bind(owner, name, content, next, updatedAt, attachmentKey, attachmentBytes, attachmentKey, owner, MAX_FILES,
+        ...budgetArgs(owner, name, sourceBytes, bundled, attachmentBytes))
+    : db.prepare(`
+        UPDATE source_files SET content = ?, version = ?, updated_at = ?,
+          attachment_key = CASE WHEN ? THEN ? ELSE attachment_key END,
+          attachment_bytes = CASE WHEN ? THEN ? ELSE attachment_bytes END,
+          attachment_measured_key = CASE WHEN ? THEN ? ELSE attachment_measured_key END
+        WHERE owner_id = ? AND name = ? AND version = ? AND ${WITHIN_BUDGETS}
+      `).bind(content, next, updatedAt, Number(bundled), attachmentKey, Number(bundled), attachmentBytes, Number(bundled), attachmentKey,
+        owner, name, version, ...budgetArgs(owner, name, sourceBytes, bundled, attachmentBytes));
+  // One transaction: keep the copy this write replaces, write, drop that copy again if
+  // the write was refused, then trim history to the per-file and per-account limits.
+  const statements = create ? [write] : [
+    db.prepare(`
       INSERT OR IGNORE INTO source_file_history (owner_id, name, version, content, updated_at, replaced_at)
       SELECT owner_id, name, version, content, updated_at, ? FROM source_files f
       WHERE owner_id = ? AND name = ? AND version = ? AND content <> ?
         AND (? OR NOT EXISTS (SELECT 1 FROM source_file_history h
           WHERE h.owner_id = f.owner_id AND h.name = f.name AND h.replaced_at > ?))
-    `).bind(updatedAt, owner, name, version, content, Number(reviewed), updatedAt - HISTORY_CHECKPOINT_MS).run()).meta.changes > 0;
-  }
-  const result = create
-    ? await db.prepare(`
-        INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes, attachment_size_known)
-        SELECT ?, ?, ?, ?, ?, ?, ?, 1
-        WHERE (SELECT count(*) FROM source_files WHERE owner_id = ?) < ? AND ${WITHIN_BUDGETS}
-        ON CONFLICT(owner_id, name) DO NOTHING
-      `).bind(owner, name, content, next, updatedAt, attachmentKey, attachmentBytes, owner, MAX_FILES,
-        ...budgetArgs(owner, name, sourceBytes, bundled, attachmentBytes)).run()
-    : await db.prepare(`
-        UPDATE source_files SET content = ?, version = ?, updated_at = ?,
-          attachment_key = CASE WHEN ? THEN ? ELSE attachment_key END,
-          attachment_bytes = CASE WHEN ? THEN ? ELSE attachment_bytes END,
-          attachment_size_known = CASE WHEN ? THEN 1 ELSE attachment_size_known END
-        WHERE owner_id = ? AND name = ? AND version = ? AND ${WITHIN_BUDGETS}
-      `).bind(content, next, updatedAt, Number(bundled), attachmentKey, Number(bundled), attachmentBytes, Number(bundled), owner, name, version,
-        ...budgetArgs(owner, name, sourceBytes, bundled, attachmentBytes)).run();
-
-  if (!result.meta.changes) {
-    if (attachmentKey) await removeAttachment(env, attachmentKey);
-    // The copy kept above is not history if this file was not replaced after all.
-    if (keptHistory) {
-      await db.prepare(`DELETE FROM source_file_history WHERE owner_id = ? AND name = ? AND version = ?
-        AND version = (SELECT version FROM source_files WHERE owner_id = ? AND name = ?)`).bind(owner, name, version, owner, name).run();
+    `).bind(updatedAt, owner, name, version, content, Number(reviewed), updatedAt - HISTORY_CHECKPOINT_MS),
+    write,
+    db.prepare(`DELETE FROM source_file_history WHERE owner_id = ? AND name = ? AND version = ?
+      AND version = (SELECT version FROM source_files WHERE owner_id = ? AND name = ?)`).bind(owner, name, version, owner, name),
+    db.prepare(`
+      DELETE FROM source_file_history WHERE owner_id = ? AND name = ? AND version NOT IN (
+        SELECT version FROM source_file_history WHERE owner_id = ? AND name = ?
+        ORDER BY replaced_at DESC, updated_at DESC LIMIT ?)
+    `).bind(owner, name, owner, name, HISTORY_KEEP),
+  ];
+  statements.push(trimHistory(db, owner));
+  let written;
+  try {
+    written = (await db.batch(statements))[create ? 0 : 1].meta.changes > 0;
+  } catch (failure) {
+    // The batch may have committed before the error reached the Worker. Only remove the
+    // attachments staged for it once the database shows it did not.
+    const committed = await db.prepare('SELECT 1 AS found FROM source_files WHERE owner_id = ? AND name = ? AND version = ?')
+      .bind(owner, name, next).first().then(row => Boolean(row), () => undefined);
+    if (committed === undefined) throw failure;
+    if (!committed) {
+      if (attachmentKey) await removeAttachment(env, attachmentKey);
+      throw failure;
     }
+    written = true;
+  }
+
+  if (!written) {
+    if (attachmentKey) await removeAttachment(env, attachmentKey);
     const over = await budgetError(db, owner, name, sourceBytes, bundled ? attachmentBytes : undefined);
     if (over) return over;
     if (create) {
@@ -231,14 +259,6 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     return error('The cloud file changed or already exists. Reopen the file list.', 409);
   }
   if (previous?.attachmentKey) await removeAttachment(env, previous.attachmentKey);
-  if (!create) {
-    await db.prepare(`
-      DELETE FROM source_file_history WHERE owner_id = ? AND name = ? AND version NOT IN (
-        SELECT version FROM source_file_history WHERE owner_id = ? AND name = ?
-        ORDER BY replaced_at DESC, updated_at DESC LIMIT ?)
-    `).bind(owner, name, owner, name, HISTORY_KEEP).run();
-  }
-  await trimHistory(db, owner);
   return reply({ name, version: next, updatedAt }, create ? 201 : 200);
 }
 
@@ -246,67 +266,69 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
 // being written, whose own old text and attachments it replaces.
 const WITHIN_BUDGETS = `
   (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ? AND name <> ?) + ? <= ?
-  AND (? = 0 OR (SELECT coalesce(sum(attachment_bytes), 0) FROM source_files WHERE owner_id = ? AND name <> ?) + ? <= ?)`;
+  AND (? = 0 OR (SELECT coalesce(sum(${ATTACHED}), 0) FROM source_files WHERE owner_id = ? AND name <> ?) + ? <= ?)
+  AND (? = 0 OR NOT EXISTS (SELECT 1 FROM source_files WHERE owner_id = ? AND name <> ? AND ${UNMEASURED}))`;
+// Adding attachments needs every other set measured: an unmeasured set may already use the
+// budget. Removing attachments, or replacing the unmeasured set itself, is always allowed.
 const budgetArgs = (owner, name, sourceBytes, bundled, attachmentBytes) => [
   owner, name, sourceBytes, MAX_ACCOUNT_SOURCE_BYTES,
   Number(bundled), owner, name, attachmentBytes, MAX_ACCOUNT_ATTACHMENT_BYTES,
+  attachmentBytes, owner, name,
 ];
 
 /** The 413 answer if writing `name` with these sizes would exceed a budget, else null. */
 async function budgetError(db, owner, name, sourceBytes, attachmentBytes) {
-  const { files, attached } = await db.prepare(`
+  const { files, attached, unmeasured } = await db.prepare(`
     SELECT (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ? AND name <> ?) AS files,
-           (SELECT coalesce(sum(attachment_bytes), 0) FROM source_files WHERE owner_id = ? AND name <> ?) AS attached
-  `).bind(owner, name, owner, name).first();
+           (SELECT coalesce(sum(${ATTACHED}), 0) FROM source_files WHERE owner_id = ? AND name <> ?) AS attached,
+           (SELECT count(*) FROM source_files WHERE owner_id = ? AND name <> ? AND ${UNMEASURED}) AS unmeasured
+  `).bind(owner, name, owner, name, owner, name).first();
   if (files + sourceBytes > MAX_ACCOUNT_SOURCE_BYTES) {
     return error(`Your account can store up to ${mib(MAX_ACCOUNT_SOURCE_BYTES)} of source text and your other files use ${mib(files)}. Delete source files you no longer need in Cloud files.`, 413);
   }
   if (attachmentBytes !== undefined && attached + attachmentBytes > MAX_ACCOUNT_ATTACHMENT_BYTES) {
     return error(`Attachments for your account can total up to ${mib(MAX_ACCOUNT_ATTACHMENT_BYTES)}; other files already use ${mib(attached)} and these are ${mib(attachmentBytes)}.`, 413);
   }
+  if (attachmentBytes && unmeasured) {
+    return error('Attachments saved earlier in your account cannot be read right now, so new attachments cannot be checked against your limit. Try again later, or save without attachments.', 503);
+  }
   return null;
 }
 
 /**
- * Measures attachments saved before their size was tracked (attachment_size_known 0,
- * migration 0005) and records the size. Resolves the number that could not be read,
- * which stay uncounted.
+ * Measures up to MEASURE_PER_REQUEST attachment sets whose size is not recorded for their
+ * current key (saved before size tracking, or by an earlier Worker) and records it.
+ * Resolves the number of sets still unmeasured, which stay uncounted.
  */
 async function measureAttachments(db, env, owner) {
   const { results } = await db.prepare(
-    'SELECT name, attachment_key AS key FROM source_files WHERE owner_id = ? AND attachment_size_known = 0 AND attachment_key IS NOT NULL'
-  ).bind(owner).all();
-  let unmeasured = 0;
+    `SELECT name, attachment_key AS key FROM source_files WHERE owner_id = ? AND ${UNMEASURED} ORDER BY name LIMIT ?`
+  ).bind(owner, MEASURE_PER_REQUEST).all();
   for (const { name, key } of results) {
     try {
       const stored = await env.BINARIES?.get(key);
-      if (!stored) { unmeasured++; continue; }
+      if (!stored) continue;
       const bytes = cloudBinariesBytes(await stored.json());
-      await db.prepare('UPDATE source_files SET attachment_bytes = ?, attachment_size_known = 1 WHERE owner_id = ? AND name = ? AND attachment_key = ? AND attachment_size_known = 0')
+      await db.prepare('UPDATE source_files SET attachment_bytes = ?, attachment_measured_key = attachment_key WHERE owner_id = ? AND name = ? AND attachment_key = ?')
         .bind(bytes, owner, name, key).run();
     } catch {
-      unmeasured++;
+      // Stays unmeasured; a later request tries again.
     }
   }
-  return unmeasured;
+  const { count } = await db.prepare(`SELECT count(*) AS count FROM source_files WHERE owner_id = ? AND ${UNMEASURED}`).bind(owner).first();
+  return count;
 }
 
-/** Deletes the account's oldest history until source text fits MAX_ACCOUNT_SOURCE_BYTES. */
-async function trimHistory(db, owner) {
-  const { total } = await db.prepare(`
-    SELECT (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ?)
-         + (SELECT coalesce(sum(${BYTES}), 0) FROM source_file_history WHERE owner_id = ?) AS total
-  `).bind(owner, owner).first();
-  let excess = total - MAX_ACCOUNT_SOURCE_BYTES;
-  if (excess <= 0) return;
-  const { results } = await db.prepare(
-    `SELECT name, version, ${BYTES} AS bytes FROM source_file_history WHERE owner_id = ? ORDER BY replaced_at, updated_at`
-  ).bind(owner).all();
-  for (const { name, version, bytes } of results) {
-    if (excess <= 0) break;
-    await db.prepare('DELETE FROM source_file_history WHERE owner_id = ? AND name = ? AND version = ?').bind(owner, name, version).run();
-    excess -= bytes;
-  }
+/** A statement deleting the account's oldest history until source text fits MAX_ACCOUNT_SOURCE_BYTES. */
+function trimHistory(db, owner) {
+  return db.prepare(`
+    DELETE FROM source_file_history WHERE rowid IN (
+      SELECT rowid FROM (
+        SELECT rowid, sum(${BYTES}) OVER (ORDER BY replaced_at, updated_at, name, version ROWS UNBOUNDED PRECEDING) - ${BYTES} AS before
+        FROM source_file_history WHERE owner_id = ?)
+      WHERE before < (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ?)
+                   + (SELECT coalesce(sum(${BYTES}), 0) FROM source_file_history WHERE owner_id = ?) - ?)
+  `).bind(owner, owner, owner, MAX_ACCOUNT_SOURCE_BYTES);
 }
 
 async function removeAttachment(env, key) {

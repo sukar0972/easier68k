@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { fakeD1 } from './d1-fake.js';
 import { readFileSync } from 'node:fs';
 import { SignJWT, generateKeyPair, exportJWK } from 'jose';
 import worker, { handleFiles, HISTORY_CHECKPOINT_MS, HISTORY_KEEP, MAX_ACCOUNT_SOURCE_BYTES } from '../worker/index.js';
@@ -14,21 +15,14 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   database.exec(readFileSync(new URL('../migrations/0003_source_history.sql', import.meta.url), 'utf8'));
   database.exec(readFileSync(new URL('../migrations/0004_attachment_bytes.sql', import.meta.url), 'utf8'));
   database.exec(readFileSync(new URL('../migrations/0005_attachment_size_known.sql', import.meta.url), 'utf8'));
+  database.exec(readFileSync(new URL('../migrations/0006_attachment_measured_key.sql', import.meta.url), 'utf8'));
   const objects = new Map();
   const BINARIES = {
     put: async (key, value) => objects.set(key, value),
     get: async key => objects.has(key) ? { json: async () => JSON.parse(objects.get(key)) } : null,
     delete: async key => objects.delete(key),
   };
-  const DB = {
-    prepare: sql => ({
-      bind: (...args) => ({
-        first: async () => database.prepare(sql).get(...args),
-        all: async () => ({ results: database.prepare(sql).all(...args) }),
-        run: async () => ({ meta: database.prepare(sql).run(...args) }),
-      }),
-    }),
-  };
+  const DB = fakeD1(database);
   const origin = 'https://easier68k.test';
   const issuer = 'https://clerk.test';
   const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -101,17 +95,9 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
 test('cloud history keeps reviewed replacements and occasional checkpoints, per owner', async t => {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
-  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql'])
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql', '0006_attachment_measured_key.sql'])
     database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
-  const DB = {
-    prepare: sql => ({
-      bind: (...args) => ({
-        first: async () => database.prepare(sql).get(...args) ?? null,
-        all: async () => ({ results: database.prepare(sql).all(...args) }),
-        run: async () => ({ meta: database.prepare(sql).run(...args) }),
-      }),
-    }),
-  };
+  const DB = fakeD1(database);
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
   const env = { DB, CLERK_ISSUER: 'https://clerk.test' };
@@ -154,17 +140,9 @@ test('cloud history keeps reviewed replacements and occasional checkpoints, per 
 test('each account stays within its source text and attachment budgets', async t => {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
-  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql'])
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql', '0006_attachment_measured_key.sql'])
     database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
-  const DB = {
-    prepare: sql => ({
-      bind: (...args) => ({
-        first: async () => database.prepare(sql).get(...args) ?? null,
-        all: async () => ({ results: database.prepare(sql).all(...args) }),
-        run: async () => ({ meta: database.prepare(sql).run(...args) }),
-      }),
-    }),
-  };
+  const DB = fakeD1(database);
   const objects = new Map();
   const BINARIES = { put: async (k, v) => objects.set(k, v), get: async () => null, delete: async k => objects.delete(k) };
   let now = 1_000_000;
@@ -220,17 +198,9 @@ test('each account stays within its source text and attachment budgets', async t
 function budgetStore(t) {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
-  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql'])
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql', '0006_attachment_measured_key.sql'])
     database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
-  const DB = {
-    prepare: sql => ({
-      bind: (...args) => ({
-        first: async () => database.prepare(sql).get(...args) ?? null,
-        all: async () => ({ results: database.prepare(sql).all(...args) }),
-        run: async () => ({ meta: database.prepare(sql).run(...args) }),
-      }),
-    }),
-  };
+  const DB = fakeD1(database);
   const objects = new Map();
   const BINARIES = {
     put: async (k, v) => { objects.set(k, v); },
@@ -314,15 +284,12 @@ test('attachment sizes are counted after any history of the 0004 migration', asy
     for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql']) database.exec(migration(file));
     apply(database);
     database.exec(migration('0005_attachment_size_known.sql'));
+    database.exec(migration('0006_attachment_measured_key.sql'));
     const objects = new Map([
       ['user_alice/old', JSON.stringify({ 'A.BIN': 'AAAA' })],                 // 3 bytes
       ['user_alice/newer', JSON.stringify({ 'B.BIN': 'AAAAAAAA' })],           // 6 bytes
     ]);
-    const DB = { prepare: sql => ({ bind: (...args) => ({
-      first: async () => database.prepare(sql).get(...args) ?? null,
-      all: async () => ({ results: database.prepare(sql).all(...args) }),
-      run: async () => ({ meta: database.prepare(sql).run(...args) }),
-    }) }) };
+    const DB = fakeD1(database);
     const env = { DB, BINARIES: { get: async k => objects.has(k) ? { json: async () => JSON.parse(objects.get(k)) } : null, put: async () => {}, delete: async () => {} }, CLERK_ISSUER: 'https://clerk.test' };
     const call = (path, options) => handleFiles(new Request('https://easier68k.test/api/files' + path, options), env, async () => 'user_alice');
     const expected = database.prepare("SELECT count(*) AS n FROM source_files WHERE name = 'NEWER.X68'").get().n ? 9 : 3;

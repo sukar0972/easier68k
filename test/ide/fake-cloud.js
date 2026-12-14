@@ -5,6 +5,7 @@
 //   GET  /__fake-cloud         { owners: { user_x: { NAME: content } }, conflicts, writes }
 //   POST /__fake-cloud/reset   empties the store and the counters
 import { DatabaseSync } from 'node:sqlite';
+import { fakeD1 } from '../d1-fake.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { handleFiles } from '../../worker/index.js';
@@ -28,15 +29,7 @@ export function createFakeCloud({ latencyMs = 0 } = {}) {
   }
   const storeEnv = (database, objects) => ({
     CLERK_ISSUER: 'https://fake-clerk.invalid',
-    DB: {
-      prepare: sql => ({
-        bind: (...args) => ({
-          first: async () => database.prepare(sql).get(...args) ?? null,
-          all: async () => ({ results: database.prepare(sql).all(...args) }),
-          run: async () => ({ meta: database.prepare(sql).run(...args) }),
-        }),
-      }),
-    },
+    DB: fakeD1(database),
     BINARIES: {
       put: async (key, value) => { objects.set(key, value); },
       get: async key => objects.has(key) ? { json: async () => JSON.parse(objects.get(key)) } : null,
