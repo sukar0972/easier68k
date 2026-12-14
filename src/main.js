@@ -1028,5 +1028,11 @@ initializeAccountControls(() => {
     setStatus(earlier === undefined ? `Opened ${name} from your account`
       : `Opened the version of ${name} saved ${new Date(earlier).toLocaleString()}. Save to make it your account copy.`);
     return documentId(name);
+  }, saved => {
+    // Like the toolbar Save: replace an older autosave status, only for this document,
+    // and keep saying when this browser has not kept the edits.
+    if (activeFile !== saved.name || documentId(saved.name) !== saved.doc) return;
+    const local = localSaveNote();
+    setStatus(`Saved ${saved.name} to your account${local ? '. ' + local : ''}`);
   });
 });

@@ -1394,9 +1394,35 @@ test('Saving from Cloud files clears an earlier autosave failure for that file',
   await d('click', 'Replace account copy');
   await panelStatus('Saved HELLO.X68 to your account.');
   await d('click', 'Close dialog');
+  assert.equal((await state()).status, 'Saved HELLO.X68 to your account', 'the editor status updates at once');
   await d('click', 'css=.tree-file[data-file="OTHER.X68"]');
   await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
   assert.doesNotMatch((await state()).status, /Cloud autosave paused/);
+});
+
+test('Saving from Cloud files after a failed autosave updates the editor status at once', async () => {
+  await d('reset');
+  await savedToCloud('\n* saved');
+  // A transient outage: the next upload fails once (local mock only).
+  await evalPage(`(() => {
+    const fetchNow = window.fetch;
+    window.fetch = async (path, options) => {
+      if (String(path).startsWith('/api/files/') && options?.method === 'PUT') {
+        window.fetch = fetchNow;
+        return Response.json({ error: 'Cloud storage is temporarily unavailable.' }, { status: 503 });
+      }
+      return fetchNow(path, options);
+    };
+  })()`);
+  await typeAtEnd('\n* edit during the outage');
+  await d('wait', '#status-text', 'Cloud autosave failed: Cloud storage is temporarily unavailable.');
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('click', 'Save HELLO.X68 to account');
+  await panelStatus('Saved HELLO.X68 to your account.');
+  await d('click', 'Close dialog');
+  assert.equal((await state()).status, 'Saved HELLO.X68 to your account');
+  assert.equal(await cloudText(), await d('read', 'editor'));
 });
 
 test('Switching files writes an autosave already waiting behind a Save at once', async () => {

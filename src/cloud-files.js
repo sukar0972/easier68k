@@ -314,7 +314,8 @@ async function writeCloudSource(source, files, session, automatic) {
   }
 }
 
-export function openCloudFiles(dialog, activeSource, openSource) {
+/** `onSaved(source)` runs after a successful Save from this dialog. */
+export function openCloudFiles(dialog, activeSource, openSource, onSaved = () => {}) {
   const body = dialog.querySelector('[data-cloud-panel]');
   const status = body.querySelector('[role="status"]');
   const list = body.querySelector('ul');
@@ -453,6 +454,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
     const { binaries, ...source } = activeSource;
     if (includeBinaries.checked && !includeBinaries.disabled) source.binaries = binaries;
     if (!await saveCloudSource(source, files, session)) return;
+    onSaved(source);
     await refresh();
     status.textContent = `Saved ${name} to your account.`;
   }));
