@@ -120,3 +120,33 @@ test('the demo asks before replacing an edited DEBUGDEMO.X68 and starts from the
   await expect(editor(page)).toHaveValue('* my own version');
   await expect(coach(page)).toHaveCount(0);
 });
+
+test('restarting the demo keeps the user\'s own breakpoints in an unchanged DEBUGDEMO.X68', async ({ page }) => {
+  await page.goto('/app/?demo=debugger');
+  await expect(coach(page)).toHaveAttribute('data-phase', 'break');
+  // A breakpoint of the user's own on the subroutine's ADD.W line.
+  await page.locator('.sim-code-row[data-file="DEBUGDEMO.X68"][data-line="7"] .breakpoint-dot').click();
+  await expect.poll(async () => (await stored(page)).breakpoints.sort()).toEqual(['DEBUGDEMO.X68:4', 'DEBUGDEMO.X68:7']);
+  await openDemoFromHelp(page);
+  await expect(coach(page)).toHaveAttribute('data-phase', 'break');
+  await expect(page.locator('.sim-code-row[data-file="DEBUGDEMO.X68"][data-line="7"] .breakpoint-dot')).toHaveClass(/set/);
+  expect((await stored(page)).breakpoints.sort()).toEqual(['DEBUGDEMO.X68:4', 'DEBUGDEMO.X68:7']);
+});
+
+test('coach buttons keep keyboard focus after they redraw the coach', async ({ page }) => {
+  await page.goto('/app/?demo=debugger');
+  await expect(coach(page)).toHaveAttribute('data-phase', 'break');
+  const trace = coach(page).getByRole('button', { name: /Trace into/ });
+  await trace.focus();
+  await page.keyboard.press('Enter');
+  await expect(coach(page)).toHaveAttribute('data-phase', 'inside');
+  await expect(trace).toBeFocused();
+  await page.keyboard.press('Enter'); // ADD.W, still inside
+  await expect(register(page, 'D0').locator('b')).toHaveText('0000000C');
+  await expect(trace).toBeFocused();
+  // The view toggle re-renders the whole app; focus stays on the toggle.
+  await coach(page).getByRole('button', { name: 'Show stack' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.call-frame')).toHaveCount(1);
+  await expect(coach(page).getByRole('button', { name: 'Show source' })).toBeFocused();
+});

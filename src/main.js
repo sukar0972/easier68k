@@ -150,7 +150,7 @@ async function downloadCategory(category) {
   }
 }
 function renderApp(){
-  const focused=document.activeElement?.dataset,refocus=focused?.tab?`[data-tab="${focused.tab}"]`:focused?.simview?`[data-simview="${focused.simview}"]`:focused?.action==='toggle-sidebar'?'.sidebar-toggle':null;
+  const focused=document.activeElement?.dataset,refocus=document.activeElement?.closest('.demo-coach')?(focused.action?`.demo-coach [data-action="${focused.action}"]`:'.demo-coach [data-simview]'):focused?.tab?`[data-tab="${focused.tab}"]`:focused?.simview?`[data-simview="${focused.simview}"]`:focused?.action==='toggle-sidebar'?'.sidebar-toggle':null;
   document.querySelectorAll('.menu-toggle').forEach(toggle=>Dropdown.getInstance(toggle)?.dispose());
   app.innerHTML=`<header class="appbar navbar"><div class="container-fluid">
     <button class="sidebar-toggle" data-action="toggle-sidebar" aria-label="${prefs.sidebarVisible?'Hide':'Show'} project sidebar" aria-controls="project-sidebar" aria-expanded="${prefs.sidebarVisible}" title="${prefs.sidebarVisible?'Hide':'Show'} project sidebar">${icon(sidebarIcon)}</button>
@@ -531,8 +531,7 @@ async function startDebuggerDemo(){
   }
   if(!confirmReplace(DEBUG_DEMO_FILE,DEBUG_DEMO))return false;
   invalidateAssembly();
-  replaceSource(DEBUG_DEMO_FILE,DEBUG_DEMO);
-  clearFileBreakpoints(DEBUG_DEMO_FILE);
+  replaceSource(DEBUG_DEMO_FILE,DEBUG_DEMO);   // drops breakpoints only if the text changed
   breakpoints.add(`${DEBUG_DEMO_FILE}:${DEBUG_DEMO_BREAK_LINE}`);
   activeFile=DEBUG_DEMO_FILE;dirty=false;tab='simulator';simView='source';demoActive=true;demoSpBefore=null;demoReturn=null;
   persist();render();
@@ -575,9 +574,12 @@ function drawDemoCoach(){
   };
   const [title,text,actions]=steps[phase];
   coach.dataset.phase=phase;
+  // Rebuilding the buttons would drop keyboard focus; put it back on the same control.
+  const focused=coach.contains(document.activeElement)?document.activeElement.dataset.action:null;
   coach.innerHTML=`<div class="demo-coach-text"><b>${title}</b><p>${text}</p></div><div class="demo-coach-actions">${actions}${button('data-action="close-demo" aria-label="Close the debugger demo" title="Close the debugger demo"',icon(closeIcon))}</div>`;
   coach.querySelectorAll('[data-action]:not([data-action="close-demo"])').forEach(b=>{b.disabled=building||!machine.cpu;});
   enhanceBootstrap(coach);
+  if(focused)(coach.querySelector(`[data-action="${focused}"]:not(:disabled)`)??coach.querySelector('button:not(:disabled)'))?.focus();
 }
 // Runs one instruction. Returns the status directly, or a promise when a TRAP
 // task has to wait for the host (input, delays, files), so the run loop only
