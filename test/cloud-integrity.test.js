@@ -125,14 +125,14 @@ test('listing measures earlier attachment sets a few at a time, within D1 query 
 });
 
 test('a save commits its revision and its history together', async t => {
-  // A statement after the revision update fails: nothing of the save remains.
+  // A statement after the revision update fails: nothing of the save remains in D1.
   for (const [label, sql] of [['history trim fails', /version NOT IN/], ['revision update fails', /UPDATE source_files SET content/]]) {
     const failing = store(t, { hooks: { fail: text => sql.test(text) } });
     const first = await json(await failing.save('A.X68', ' NOP'));
     await assert.rejects(failing.save('A.X68', ' MOVE', { binaries: { 'T.BIN': 'AAAA' }, version: first.version, reviewed: true }), undefined, label);
     assert.equal(failing.row('A.X68').version, first.version, `${label}: revision unchanged`);
     assert.deepEqual(failing.history('A.X68'), [], `${label}: no history kept for it`);
-    assert.equal(failing.objects.size, 0, `${label}: staged attachments removed`);
+    assert.equal(failing.row('A.X68').attachment_key, null, `${label}: no attachments linked`);
   }
   // The write commits but its reply is lost: the save is reported as done, not failed.
   const lost = store(t, { hooks: { failAfter: text => /UPDATE source_files SET content/.test(text) } });
@@ -141,6 +141,26 @@ test('a save commits its revision and its history together', async t => {
   assert.equal(lost.row('A.X68').version, saved.version);
   assert.deepEqual(lost.history('A.X68'), [first.version]);
   assert.deepEqual((await json(await lost.call('/A.X68'))).binaries, { 'T.BIN': 'AAAA' }, 'its attachments are kept');
+});
+
+test('a save that fails with an error keeps its staged attachments', async t => {
+  // The Worker cannot tell an error before commit from a commit that lands after it
+  // checks. Here the batch reports an error and nothing is found; the commit then lands.
+  const s = store(t, { hooks: { fail: text => /UPDATE source_files SET content/.test(text) && s.armed } });
+  const first = await json(await s.save('A.X68', ' NOP'));
+  s.armed = true;
+  await assert.rejects(s.save('A.X68', ' MOVE', { binaries: { 'T.BIN': 'AAAA' }, version: first.version }));
+  s.armed = false;
+  assert.equal(s.objects.size, 1, 'the staged set is kept');
+  const [staged] = s.objects.keys();
+  s.database.prepare("UPDATE source_files SET content = ' MOVE', version = ?, attachment_key = ?, attachment_bytes = 3, attachment_measured_key = ? WHERE name = 'A.X68'")
+    .run(crypto.randomUUID(), staged, staged);
+  assert.deepEqual((await json(await s.call('/A.X68'))).binaries, { 'T.BIN': 'AAAA' }, 'the late commit still has its attachments');
+
+  // A refused write is a definite answer: its staged set is removed.
+  const refused = await s.save('A.X68', ' ADD', { binaries: { 'U.BIN': 'AAAA' }, version: first.version });
+  assert.equal(refused.status, 409);
+  assert.deepEqual([...s.objects.keys()], [staged]);
 });
 
 test('a save whose reply was lost keeps attachments that a later save still uses', async t => {

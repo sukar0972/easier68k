@@ -234,18 +234,16 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
   try {
     written = (await db.batch(statements))[create ? 0 : 1].meta.changes > 0;
   } catch (failure) {
-    // The batch may have committed before the error reached the Worker, and a later save
-    // may already have replaced this revision while keeping its attachments. It committed
-    // if the revision, its history copy, or its attachments are found; removeAttachment
-    // keeps attachments that are still used, or when it cannot tell.
+    // An error does not say whether the batch committed: it may have committed before the
+    // reply was lost, or commit after any check made here. Report it as saved only if the
+    // revision, its history copy, or its attachments are found. Otherwise report the error
+    // and keep the staged attachments: an unused set left in storage costs space, while
+    // removing one a committed save uses would lose the person's data.
     const committed = await db.prepare(`
       SELECT EXISTS (SELECT 1 FROM source_files WHERE owner_id = ? AND (version = ? OR attachment_key = ?))
           OR EXISTS (SELECT 1 FROM source_file_history WHERE owner_id = ? AND name = ? AND version = ?) AS found
-    `).bind(owner, next, attachmentKey, owner, name, next).first().then(row => Boolean(row?.found), () => undefined);
-    if (!committed) {
-      if (committed === false && attachmentKey) await removeAttachment(db, env, attachmentKey);
-      throw failure;
-    }
+    `).bind(owner, next, attachmentKey, owner, name, next).first().then(row => Boolean(row?.found), () => false);
+    if (!committed) throw failure;
     written = true;
   }
 
