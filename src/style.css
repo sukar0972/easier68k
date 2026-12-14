@@ -184,3 +184,16 @@ body.output-expanded .output-window-layout canvas{max-width:100%;height:auto}
 .tree-download svg{width:14px;height:14px}
 /* Cloud replacement review: a second modal that can sit above the Cloud files dialog. */
 .cloud-review{width:min(560px,calc(100vw - 28px));padding:0;border:1px solid #aaa;border-radius:6px;background:#fff;color:#333;box-shadow:0 5px 15px #0004}.cloud-review::backdrop{background:#0008}.cloud-review-body{padding:14px 16px 16px}.cloud-review-diff{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:0 0 10px;padding:6px 8px;border:1px solid #ddd;border-radius:4px;background:#f7f7f7}.cloud-review-diff dt{font-weight:600}.cloud-review-diff dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Debugger demo coach: a strip above the simulator panes, in the info colors the simulator already uses. */
+.demo-coach{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 10px;background:#d9edf7;border-bottom:1px solid #bce8f1;color:#31708f;font-size:12px}
+.demo-coach-text{min-width:0}
+.demo-coach-text>b{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.03em}
+.demo-coach p{margin:2px 0 0;color:#24566f}
+.demo-coach p b{font:12px var(--code);color:#1d4458}
+.demo-coach code{color:#1d4458;background:#fff8;padding:0 3px;border-radius:2px}
+.demo-coach-actions{flex:none;display:flex;align-items:center;gap:4px}
+.demo-coach-actions .btn{white-space:nowrap}
+.demo-coach-actions kbd{font-size:10px;padding:0 3px}
+.demo-coach-actions svg{width:14px;height:14px}
+.empty-state .demo-offer{margin:14px 0 0;font-size:12px}
