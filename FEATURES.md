@@ -116,6 +116,12 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 - **Works:** dot gets `.set`; console "Breakpoint at FILE:line" and run stops before that line; tab badge equals `.breakpoint-row` count (the tab lists them once a program is assembled); breakpoints follow line edits and persist.
 - **Bombadil:** ✅ `breakpointBadgeMatchesTable`, `breakpointsPointIntoFiles` · ✗ stops-at-breakpoint
 
+### Debugger demo
+- **Where:** Help → Debugger demo, "Try the debugger demo" in the Simulator's empty state, and `/app/?demo=debugger` (linked from the landing page).
+- **Try:** open it, then Trace into (the coach button or F11) three times and Run.
+- **Works:** adds `DEBUGDEMO.X68` beside the existing files, sets a breakpoint on its `BSR` (line 5), assembles and runs to it. `.demo-coach` has `data-phase` `break` → `inside` (A7 `00FFFFFC` and `.changed`, the coach shows the pushed return address, one `.call-frame` ADDTWO) → `returned` (A7 `01000000`) → `done` (SIMHALT). If the open file has unsaved edits it asks first and saves them in the browser; declining changes nothing. An edited `DEBUGDEMO.X68` is only replaced after "Replace the existing file". The coach's values are read from the simulator, not scripted.
+- **Bombadil:** ◐ (reachable from the Help menu)
+
 ### CPU registers and flags
 - **Where:** right panel `#cpu-registers` (`.register-cell`), `#cpu-flags`, `#sr-value`, `#cpu-pc`/`#cpu-us`/`#cpu-ss`.
 - **Try:** step; click a register and enter a value.

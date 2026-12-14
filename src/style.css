@@ -182,3 +182,16 @@ body.output-expanded .output-window-layout canvas{max-width:100%;height:auto}
 .tree-row .tree-file{flex:1;min-width:0}
 .tree-download{flex:none;display:grid;place-items:center}
 .tree-download svg{width:14px;height:14px}
+
+/* Debugger demo coach: a strip above the simulator panes, in the info colors the simulator already uses. */
+.demo-coach{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 10px;background:#d9edf7;border-bottom:1px solid #bce8f1;color:#31708f;font-size:12px}
+.demo-coach-text{min-width:0}
+.demo-coach-text>b{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.03em}
+.demo-coach p{margin:2px 0 0;color:#24566f}
+.demo-coach p b{font:12px var(--code);color:#1d4458}
+.demo-coach code{color:#1d4458;background:#fff8;padding:0 3px;border-radius:2px}
+.demo-coach-actions{flex:none;display:flex;align-items:center;gap:4px}
+.demo-coach-actions .btn{white-space:nowrap}
+.demo-coach-actions kbd{font-size:10px;padding:0 3px}
+.demo-coach-actions svg{width:14px;height:14px}
+.empty-state .demo-offer{margin:14px 0 0;font-size:12px}
