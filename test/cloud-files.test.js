@@ -59,7 +59,7 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   assert.equal((await create(alice, path, ' SIMHALT')).status, 409);
   const bobList = await (await request(bob, '')).json();
   assert.deepEqual(bobList.files, []);
-  assert.deepEqual(bobList.usage, { source: 0, sourceLimit: MAX_ACCOUNT_SOURCE_BYTES, attachments: 0, attachmentLimit: MAX_ACCOUNT_ATTACHMENT_BYTES });
+  assert.deepEqual(bobList.usage, { source: 0, history: 0, sourceLimit: MAX_ACCOUNT_SOURCE_BYTES, attachments: 0, attachmentLimit: MAX_ACCOUNT_ATTACHMENT_BYTES });
   assert.equal((await request(bob, path)).status, 404);
   assert.equal((await request(bob, path, { method: 'DELETE', headers: { 'If-Match': `"${version}"` } })).status, 409);
   const bundle = (path, binaries, match) => request(alice, path, {
@@ -213,4 +213,67 @@ test('each account stays within its source text and attachment budgets', async t
   assert.equal((await put('user_carol', 'S0.X68', ' MOVE')).status, 200, 'a plain save keeps the attachment size');
   assert.equal((await usage('user_carol')).attachments, 3 * 5 * 1024 * 1024 + 3);
   assert.equal((await put('user_carol', 'S4.X68', ' NOP', { 'X.BIN': 'AAAA' })).status, 201);
+});
+
+/** An in-memory store with the Worker's migrations, for the budget tests below. */
+function budgetStore(t) {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql'])
+    database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  const DB = {
+    prepare: sql => ({
+      bind: (...args) => ({
+        first: async () => database.prepare(sql).get(...args) ?? null,
+        all: async () => ({ results: database.prepare(sql).all(...args) }),
+        run: async () => ({ meta: database.prepare(sql).run(...args) }),
+      }),
+    }),
+  };
+  const objects = new Map();
+  const BINARIES = {
+    put: async (k, v) => { objects.set(k, v); },
+    get: async k => objects.has(k) ? { json: async () => JSON.parse(objects.get(k)) } : null,
+    delete: async k => { objects.delete(k); },
+  };
+  const env = { DB, BINARIES, CLERK_ISSUER: 'https://clerk.test' };
+  const call = (path, options = {}) => handleFiles(new Request('https://easier68k.test/api/files' + path, options), env, async () => 'user_alice');
+  const create = (name, content, binaries) => call('/' + name, { method: 'PUT',
+    body: binaries ? JSON.stringify({ content, binaries }) : content,
+    headers: { 'Content-Type': binaries ? 'application/json' : 'text/plain', 'If-None-Match': '*' } });
+  const sum = sql => database.prepare(sql).get().n;
+  return { database, objects, call, create, sum };
+}
+
+test('two saves at once from one account still stay within its budgets', async t => {
+  const { create, sum } = budgetStore(t);
+  const kib = 1024;
+  // 39 files of 256 KiB leave 256 KiB of the 10 MiB source budget: room for one more
+  // 200 KiB file, not two. Two tabs saving at the same moment must not both fit.
+  for (let i = 0; i < 39; i++) assert.equal((await create(`F${i}.X68`, 'a'.repeat(256 * kib))).status, 201);
+  const sources = await Promise.all([create('A.X68', 'b'.repeat(200 * kib)), create('B.X68', 'c'.repeat(200 * kib))]);
+  assert.deepEqual(sources.map(r => r.status).sort(), [201, 413]);
+  assert.ok(sum('SELECT sum(length(CAST(content AS BLOB))) AS n FROM source_files') <= MAX_ACCOUNT_SOURCE_BYTES);
+
+  // Attachments: 3 sources × 5 MiB leave 5 MiB of 20 MiB; two 4 MiB sets cannot both fit.
+  const mib = n => Object.fromEntries(Array.from({ length: n }, (_, i) => [`P${i}.BIN`, Buffer.alloc(1024 * 1024).toString('base64')]));
+  for (let i = 0; i < 3; i++) assert.equal((await create(`S${i}.ASM`, ' NOP', mib(5))).status, 201);
+  const attached = await Promise.all([create('T1.ASM', ' NOP', mib(4)), create('T2.ASM', ' NOP', mib(4))]);
+  assert.deepEqual(attached.map(r => r.status).sort(), [201, 413]);
+  assert.ok(sum('SELECT sum(attachment_bytes) AS n FROM source_files') <= MAX_ACCOUNT_ATTACHMENT_BYTES);
+});
+
+test('attachments saved before size tracking are measured when the account is listed', async t => {
+  const { database, objects, call } = budgetStore(t);
+  // A row as an earlier version of the Worker left it: attachments in storage, size unknown.
+  objects.set('user_alice/legacy', JSON.stringify({ 'T.BIN': 'AAAA' }));
+  database.prepare(`INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes)
+    VALUES ('user_alice', 'OLD.X68', ' NOP', '00000000-0000-0000-0000-000000000001', 1, 'user_alice/legacy', NULL)`).run();
+  database.prepare(`INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes)
+    VALUES ('user_alice', 'GONE.X68', ' NOP', '00000000-0000-0000-0000-000000000002', 1, 'user_alice/missing', NULL)`).run();
+  const { usage } = await (await call('')).json();
+  assert.equal(usage.attachments, 3, 'measured from storage');
+  assert.equal(usage.attachmentsIncomplete, true, 'one set could not be read yet');
+  assert.equal(database.prepare("SELECT attachment_bytes AS n FROM source_files WHERE name = 'OLD.X68'").get().n, 3, 'remembered');
+  assert.equal(usage.history, 0);
 });

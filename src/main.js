@@ -41,6 +41,10 @@ let activeFile = project.files[saved.activeFile] !== undefined ? saved.activeFil
 let tab = 'editor', simView = 'source', buildOpen = true;
 // Sources edited since their last Save (shown with ●).
 const unsavedFiles = new Set();
+// A cloud autosave problem per source, shown again when that document is next opened.
+const cloudIssues = new Map(); // name -> { doc, message }
+// EASyBIN input not yet in bin.bytes: a hex byte being typed, or S-record text not loaded.
+let binPendingByte = false, binDraft = false;
 // What reloading would restore when nothing is stored yet, for the leave-page check.
 const initialSnapshot = storedProject ? null : projectSnapshot();
 // Each source has a document token. Replacing its contents from outside the editor issues
@@ -86,11 +90,30 @@ const parseAddr = s => {
   return Number.isFinite(number) ? number >>> 0 : 0;
 };
 function documentId(name){if(!documentIds.has(name))documentIds.set(name,++documentCounter);return documentIds.get(name);}
-function replaceDocument(name){documentIds.set(name,++documentCounter);cloudFiles.delete(name);unsavedFiles.delete(name);}
+function replaceDocument(name){documentIds.set(name,++documentCounter);cloudFiles.delete(name);unsavedFiles.delete(name);cloudIssues.delete(name);}
 function resetDocuments(){documentIds=new Map();cloudFiles.clear();unsavedFiles.clear();}
 function projectSnapshot(source=project){return JSON.stringify([source?.name,source?.files,source?.binaries??{}]);}
+function projectUnsaved(){const stored=readStore().project;return projectSnapshot(project)!==(stored?projectSnapshot(stored):initialSnapshot);}
 // EASyBIN edits are never stored, so unexported ones also count as unsaved.
-function hasUnsavedLocalWork(){const stored=readStore().project;return bin.dirty||projectSnapshot(project)!==(stored?projectSnapshot(stored):initialSnapshot);}
+function hasUnsavedLocalWork(){return bin.dirty||binPendingByte||binDraft||projectUnsaved();}
+// What this browser kept, for cloud messages, so they never claim edits are kept locally
+// when they are not. Empty when the project is stored.
+function localSaveNote(){
+  if(storeConflict)return conflictMessage;
+  if(!projectUnsaved())return '';
+  return prefs.autosave?'Not saved in this browser either: export the project to keep your edits.':'Local autosave is off: Save or export the project to keep your edits.';
+}
+function cloudAutosaveMessage(name,result,error){
+  const local=localSaveNote(),note=local?` ${local}`:'';
+  if(result==='saved')return local?`Saved to your account. ${local}`:'Saved to your account';
+  if(result==='conflict')return `Cloud autosave paused: your account copy of ${name} changed elsewhere.${local?note:' Your edits are saved in this browser.'} Save to compare before replacing it.`;
+  if(result==='failed')return `Cloud autosave failed: ${error.message}${note}`;
+  if(!cloudFiles.has(name))return null;
+  return result==='signed-out'
+    ? `Signed out: edits to ${name} are not saved to your account. Sign in and Save to resume cloud autosave.${note}`
+    : `Cloud autosave is paused for ${name}. Save to compare with your account copy and resume.${note}`;
+}
+function showCloudIssue(name){const issue=cloudIssues.get(name);if(issue&&issue.doc===documentId(name))setStatus(issue.message);}
 function readStore(){
   try {
     const value = JSON.parse(localStorage.getItem(storeKey) || localStorage.getItem(legacyStoreKey) || '{}');
@@ -333,11 +356,12 @@ function onClick(e){
   const bp=e.target.closest('[data-breakline]');if(bp){const fileName=bp.dataset.file||activeFile;toggleBreakpoint(fileName,Number(bp.dataset.breakline));bp.classList.toggle('set');return;}
   const file=e.target.closest('[data-file]');if(file&&!file.hasAttribute('data-breakline')){
     if(project.files[file.dataset.file]===undefined)return;
-    if(file.dataset.file!==activeFile)flushCloudAutosaves();
+    const switching=file.dataset.file!==activeFile;
+    if(switching)flushCloudAutosaves();
     activeFile=file.dataset.file;
     const line=Number(file.dataset.line);
     if(Number.isInteger(line)){editorCursorFile=activeFile;editorCursorOffset=(project.files[activeFile].split('\n').slice(0,line).join('\n').length+(line?1:0));if(file.classList.contains('diagnostic'))tab='editor';}
-    persist();renderApp();return;
+    persist();renderApp();if(switching)showCloudIssue(activeFile);return;
   }
   const action=e.target.closest('[data-action]');if(action)doAction(action.dataset.action,e);
   const register=e.target.closest('[data-edit-register]');if(register){const [kind,index]=register.dataset.editRegister.split(':');const values=machine.registers(),slot=kind==='Data'?Number(index):8+Number(index),current=values[slot]??0;const next=prompt(`Set ${kind==='Data'?'D':'A'}${index} (hex, #decimal, or 0xhex)`,hex(current,8));if(next!==null){machine.writeRegister(kind,Number(index),parseAddr(next));drawSimulator();}}
@@ -354,7 +378,7 @@ function onChange(e){const t=e.target;
   if(t.id==='memory-live'){memoryLive=t.checked;return;}
   if(t.id==='memory-rows'){memoryRows=Number(t.value);render();return;}
   if(t.classList.contains('memory-byte')){if(!/^[\da-f]{1,2}$/i.test(t.value)){t.value=hex(machine.memory(Number(t.dataset.address),1)[0],2);showToast('Enter a hex byte from 00 to FF.');return;}const value=parseInt(t.value,16);try{machine.writeMemory(Number(t.dataset.address),new Uint8Array([value&255]));memoryModified.add(Number(t.dataset.address));t.value=hex(value,2);drawSimulator();setStatus('Memory byte updated');}catch(err){showToast(`Cannot edit this address: ${err.message||err}`);t.value=hex(machine.memory(Number(t.dataset.address),1)[0],2);}return;}
-  if(t.classList.contains('bin-byte')){const value=parseInt(t.value,16);if(/^[\da-f]{1,2}$/i.test(t.value)){bin.bytes[Number(t.dataset.offset)]=value&255;bin.dirty=true;t.value=hex(value,2);const row=t.closest('.bin-memory-row');row.querySelector('code').textContent=[...bin.bytes.slice(Number(t.dataset.offset)&~15,(Number(t.dataset.offset)&~15)+16)].map(b=>b>=32&&b<127?String.fromCharCode(b):'.').join('');}else{t.value=hex(bin.bytes[Number(t.dataset.offset)],2);showToast('Enter a hex byte from 00 to FF.');}return;}
+  if(t.classList.contains('bin-byte')){binPendingByte=false;const value=parseInt(t.value,16);if(/^[\da-f]{1,2}$/i.test(t.value)){bin.bytes[Number(t.dataset.offset)]=value&255;bin.dirty=true;t.value=hex(value,2);const row=t.closest('.bin-memory-row');row.querySelector('code').textContent=[...bin.bytes.slice(Number(t.dataset.offset)&~15,(Number(t.dataset.offset)&~15)+16)].map(b=>b>=32&&b<127?String.fromCharCode(b):'.').join('');}else{t.value=hex(bin.bytes[Number(t.dataset.offset)],2);showToast('Enter a hex byte from 00 to FF.');}return;}
   if(t.id==='bin-end'){bin.outputLength=Math.max(0,parseAddr(t.value)-bin.base+1);$('#bin-length').value=hex(bin.outputLength,6);return;}
   if(t.id==='bin-base'){bin.base=parseAddr(t.value);render();return;}if(t.id==='bin-entry'){bin.entry=parseAddr(t.value);return;}if(t.id==='bin-format'){bin.format=t.value;return;}if(t.id==='bin-split'){bin.split=Number(t.value);return;}if(t.id==='bin-length'){const length=Math.max(0,parseInt(t.value,16)||0);bin.outputLength=length;$('#bin-end').value=hex(bin.base+length-1,6);return;}
   if(t.id==='show-warnings'){prefs.showWarnings=t.checked;persist();drawBuild();return;}
@@ -394,16 +418,15 @@ function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile
   // A debounced edit belongs to this document, even if another project uses the same filename.
   const stillCurrent = () => project.files === files && files[name] === content && documentId(name) === doc;
   scheduleCloudAutosave(name, doc, () => prefs.autosave && stillCurrent() ? content : undefined, (result, error) => {
-    if (activeFile !== name || documentId(name) !== doc) return;
-    if (result === 'saved') { if (stillCurrent()) setStatus(storeConflict ? `Saved to your account. ${conflictMessage}` : 'Saved to your account'); }
-    else if (result === 'conflict') setStatus(`Cloud autosave paused: your account copy of ${name} changed elsewhere. Your edits are kept in this browser; Save to compare before replacing it.`);
-    else if (result === 'failed') setStatus(`Cloud autosave failed: ${error.message}`);
-    else if (cloudFiles.has(name)) setStatus(result === 'signed-out'
-      ? `Signed out: edits to ${name} are not saved to your account. Sign in and Save to resume cloud autosave.`
-      : `Cloud autosave is paused for ${name}. Save to compare with your account copy and resume.`);
+    if (documentId(name) !== doc) return;
+    const message = cloudAutosaveMessage(name, result, error);
+    // Remembered so a failure reported after switching away shows on switching back.
+    if (result === 'saved') cloudIssues.delete(name); else if (message) cloudIssues.set(name, { doc, message });
+    if (activeFile !== name || (result === 'saved' && !stillCurrent())) return;
+    if (message) setStatus(message);
   });
 }const active=document.querySelector('.active-file');if(active)active.innerHTML=`<span class="fileglyph">X</span> ${escapeHtml(activeFile)} <i>●</i>`;return;}
-if(t.id==='bin-srecord'){bin.text=t.value;}}
+if(t.id==='bin-srecord'){bin.text=t.value;binDraft=t.value.trim()!=='';}if(t.classList.contains('bin-byte'))binPendingByte=true;}
 function onKeyDown(e){if(e.key==='Enter'&&e.target.id==='memory-address-input'){e.preventDefault();doAction('mem-go');return;}if(e.key==='Enter'&&e.target.id==='bin-goto'){e.preventDefault();doAction('bin-goto');return;}if(e.key==='Escape')document.body.classList.remove('output-expanded');if(!simulatorShortcuts&&tab==='simulator')return;if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();if(!e.repeat)command('Save');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='o'){e.preventDefault();command('Open files…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();command('Find…');}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='h'){e.preventDefault();command('Replace…');}else if(e.key==='F9'){e.preventDefault();assemble();}else if(e.key==='F5'){e.preventDefault();runProgram();}else if(e.key==='F10'){e.preventDefault();stepOver();}else if(e.key==='F11'){e.preventDefault();stepInto();}else if(e.target.id==='source-editor'&&e.key==='Tab'){e.preventDefault();document.execCommand('insertText',false,' '.repeat(prefs.tabSize));}}
 function closeMenus(){document.querySelectorAll('.menu-toggle.show').forEach(toggle=>Dropdown.getInstance(toggle)?.hide());}
 function command(name){switch(name){case 'New source':newSource();break;case 'Open files…':$('#file-input').click();break;case 'Open project…':$('#project-input').click();break;case 'Save':saveCurrent();break;case 'Save as…':saveAs();break;case 'Download source':download(activeFile,project.files[activeFile]??'','text/plain');break;case 'Export project…':downloadProject();break;case 'Print source':window.print();break;case 'Close file':closeFile();break;case 'Undo':$('#source-editor')?.focus();document.execCommand('undo');break;case 'Redo':$('#source-editor')?.focus();document.execCommand('redo');break;case 'Find…':showFind(false);break;case 'Find next':findNext();break;case 'Replace…':showFind(true);break;case 'Comment selection':commentSelection(true);break;case 'Uncomment selection':commentSelection(false);break;case 'Select all':$('#source-editor')?.select();break;case 'Assemble':assemble();tab='editor';render();break;case 'Assemble current source':assemble({preserveSimView:true});break;case 'Run program':runProgram();tab='simulator';render();break;case 'New source':newSource();break;case 'Add include file…':$('#file-input').click();break;case 'Add binary data…':$('#data-input').click();break;case 'Memory':showSimView('memory');break;case 'Stack':showSimView('stack');break;case 'Breakpoints':showSimView('breakpoints');break;case 'Hardware':showSimView('hardware');break;case 'Output window':showSimView('output');break;case 'Trace log':showSimView('trace');break;case 'Symbol table':showSimView('symbols');break;case 'Listing':showSimView('source');break;case 'Assembler options…':showAssemblerOptions();break;case 'Editor options…':showEditorOptions();break;case 'Simulator options…':showSimulatorOptions();break;case 'Enable exceptions':prefs.exceptionVectors=!prefs.exceptionVectors;invalidateAssembly();persist();render();showToast(`Exceptions ${prefs.exceptionVectors?'enabled':'disabled'}. Reassemble to apply.`);break;case '68020 assembly':prefs.bitFields=!prefs.bitFields;invalidateAssembly();persist();render();showToast(`68020 assembly ${prefs.bitFields?'enabled':'disabled'}`);break;case '10 million instruction limit':prefs.instructionLimit=!prefs.instructionLimit;persist();render();break;case 'Quick reference':showHelp('quick');break;case 'Instruction set':showHelp('instructions');break;case 'About easier68k':showHelp('about');break;default:if(name.startsWith('Toggle ')){artifactType=name.slice(7).toLowerCase().replaceAll('-','');buildOpen=true;drawDockArtifact();drawBuild();}}}
@@ -437,6 +460,7 @@ async function saveCurrent(){
     if (!local) return;
     setStatus(getSessionId() ? `Saved ${name} in this browser (only .X68 and .ASM files are saved to your account)` : `Saved ${name} in this browser`);
   }
+  if (getSessionId() && documentId(name) === doc) cloudIssues.delete(name);
   if (activeFile === name && project.files[name] === content && documentId(name) === doc) {
     unsavedFiles.delete(name);
     $('.active-file i')?.remove();
@@ -462,7 +486,7 @@ async function loadProject(e){
   }catch(err){showToast(`Could not open project: ${err.message}`);}
   e.target.value='';
 }
-async function loadSourceFiles(e){invalidateAssembly();binOffset=0;const files=[...e.target.files];for(const f of files){const ext=f.name.split('.').pop().toLowerCase();if(['s68','s19','s28','s37','srec'].includes(ext)){const parsed=parseSRecord(await f.text());if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes:denseBytes(parsed.bytes),base:parsed.startAddress,entry:parsed.entryPoint,sourceName:f.name,outputLength:undefined,format:Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1',text:await f.text()};tab='easybin';continue;}if(ext==='bin'){const bytes=new Uint8Array(await f.arrayBuffer());if(!confirmReplace(f.name,toB64(bytes)))continue;project.binaries[f.name]=toB64(bytes);if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes,base:0,entry:0,sourceName:f.name,outputLength:undefined};tab='easybin';continue;}const content=await f.text();if(!confirmReplace(f.name,content))continue;replaceSource(f.name,content);activeFile=f.name;tab='editor';}persist();render();setStatus(`Opened ${files.length} file${files.length===1?'':'s'}`);e.target.value='';}
+async function loadSourceFiles(e){invalidateAssembly();binOffset=0;const files=[...e.target.files];for(const f of files){const ext=f.name.split('.').pop().toLowerCase();if(['s68','s19','s28','s37','srec'].includes(ext)){const parsed=parseSRecord(await f.text());if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}if(!confirmDiscardBin())continue;binDraft=false;bin={...bin,dirty:false,bytes:denseBytes(parsed.bytes),base:parsed.startAddress,entry:parsed.entryPoint,sourceName:f.name,outputLength:undefined,format:Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1',text:await f.text()};tab='easybin';continue;}if(ext==='bin'){const bytes=new Uint8Array(await f.arrayBuffer());if(!confirmReplace(f.name,toB64(bytes)))continue;project.binaries[f.name]=toB64(bytes);if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes,base:0,entry:0,sourceName:f.name,outputLength:undefined};tab='easybin';continue;}const content=await f.text();if(!confirmReplace(f.name,content))continue;replaceSource(f.name,content);activeFile=f.name;tab='editor';}persist();render();setStatus(`Opened ${files.length} file${files.length===1?'':'s'}`);e.target.value='';}
 async function loadDataFiles(e){invalidateAssembly();for(const f of e.target.files){const data=toB64(new Uint8Array(await f.arrayBuffer()));if(confirmReplace(f.name,data))project.binaries[f.name]=data;}persist();render();setStatus(`Added ${e.target.files.length} project data file${e.target.files.length===1?'':'s'}`);e.target.value='';}
 function b64ToBytes(s){if(typeof s==='string'){const binary=atob(s);return Uint8Array.from(binary,c=>c.charCodeAt(0));}if(Array.isArray(s))return Uint8Array.from(s);return new Uint8Array();}
 function fromB64(s){return b64ToBytes(s)}function toB64(bytes){let bin='';for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin)}
@@ -887,9 +911,9 @@ function applyFindForm(){
 function applyEditorSettings(){prefs.fontSize=Math.max(10,Math.min(24,Number($('#pref-font').value)||13));prefs.tabSize=Number($('#pref-tabs').value)||4;prefs.editorTheme=$('#pref-theme').value;prefs.autosave=$('#pref-autosave').checked;persist();$('#dialog').close();render();}
 function applySimSettings(){const oldBitFields=prefs.bitFields;const oldHistory=prefs.historySize;prefs.historySize=Number($('#pref-history').value)||2000;prefs.traceDelay=Number($('#pref-trace-delay').value)||140;const oldVectors=!!prefs.exceptionVectors;prefs.exceptionVectors=$('#pref-exceptions').checked;prefs.bitFields=$('#pref-bitfields').checked;persist();$('#dialog').close();if(oldBitFields!==prefs.bitFields||oldHistory!==prefs.historySize||oldVectors!==prefs.exceptionVectors){invalidateAssembly();setStatus('Simulator settings changed. Reassemble to apply.');}drawSimulator();}
 function showHelp(topic='quick'){let body;if(topic==='instructions')body=`<p>The assembler supports a broad Motorola 68000 instruction set: MOVE/MOVEA/MOVEM/MOVEP, arithmetic and compare operations, shifts and rotates, bit operations, BCD operations, all condition branches, DBcc/Scc, exceptions, and stack/control instructions. Enable 68020 assembly to export bit-field operations; the teaching simulator supports 68000 instructions.</p><p>Directives include ORG, EQU, SET, DC, DCB, DS, END, REG, FAIL, SIMHALT, SECTION, OFFSET, INCLUDE, INCBIN, OPT, LIST, NOLIST, and PAGE. Macro and conditional assembly directives are supported by the assembler.</p><p>Assembled programs can be saved as Motorola S-records, opened by Sim68K, and exported through EASyBIN.</p>`;else if(topic==='about')body=`<p>easier68k brings the editor, assembler, simulator, and EASyBIN file utility into one browser workspace.</p><p>Original EASy68K authors: Tim Larson, Paul McKee, Charles Kelly, and Eric Nelson. This browser edition includes a JavaScript port of the EASy68K assembler and a 68000 simulator that runs the assembled machine code. <a href="https://github.com/ProfKelly/EASy68K" target="_blank" rel="noopener noreferrer">View the original EASy68K source on GitHub</a>.</p><p>Project files and settings are saved in this browser. Export a project JSON file to move it to another browser.</p>`;else body=`<h3>Editor</h3><p>Open and save .X68 files, keep multiple source and binary project files, use find/replace, comment selection, breakpoints, and print source. Ctrl+S saves, Ctrl+O opens, Ctrl+F finds, Ctrl+H replaces, and F9 assembles.</p><h3>Assembler</h3><p>Assemble the full source file and its includes. Review line-specific diagnostics and the listing. Save a standard Motorola S-record from the build output.</p><h3>Simulator</h3><p>Run, run to cursor, step over, trace into, pause, reload, and rewind. Click dots in the source gutter to set breakpoints. Open the Memory, Stack, Hardware, Output, Trace, and Symbol views from the simulator tabs.</p><h3>Memory</h3><p>Enter a 24-bit address, page by row or page, edit visible bytes, fill a range, copy a dump, or save a memory range as binary. Memory edits participate in the simulator's rewind history.</p><h3>EASyBIN</h3><p>Load S-records or binary files, edit bytes, adjust start/entry/end/length, select S1/S2/S3 output, split a binary into 1, 2, or 4 byte lanes, then export records or binary files.</p><h3>TRAP #15</h3><p>Text, keyboard input, graphics, basic file I/O, time, mouse state, and WAV playback are handled by the browser simulator.</p>`;showDialog(topic==='about'?'About easier68k':topic==='instructions'?'68000 instruction set':'easier68k Workbench',`${body}<div class="dialog-actions"><button data-action="close-dialog">Close</button></div>`);}
-function newBinary(){if(!confirmDiscardBin())return;binOffset=0;bin={bytes:new Uint8Array(),base:0,entry:0,format:'S1',sourceName:'',text:'',split:1,dirty:false};tab='easybin';render();}
-async function loadBinFiles(e){if(!confirmDiscardBin()){e.target.value='';return;}for(const f of e.target.files){const ext=f.name.split('.').pop().toLowerCase();if(ext==='bin'){binOffset=0;bin.outputLength=undefined;bin.bytes=new Uint8Array(await f.arrayBuffer());bin.base=parseAddr($('#bin-base')?.value||'0');bin.entry=bin.base;bin.sourceName=f.name;bin.text='';bin.dirty=false;}else{const text=await f.text(),parsed=parseSRecord(text);if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}const bytes=denseBytes(parsed.bytes);binOffset=0;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.sourceName=f.name;bin.text=text;bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';bin.dirty=false;}}tab='easybin';render();e.target.value='';}
-function loadSrecText(){const input=$('#bin-srecord');if(!input.value.trim()){showToast('Paste S-record lines into the text area first.');input.focus();return;}if(!confirmDiscardBin())return;const parsed=parseSRecord(input.value);if(parsed.errors.length){showToast(`Line ${parsed.errors[0].line}: ${parsed.errors[0].message}`);return;}let bytes;try{bytes=denseBytes(parsed.bytes);}catch(error){showToast(error.message);return;}binOffset=0;bin.dirty=false;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.text=input.value;bin.sourceName='Pasted S-record';bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';render();}
+function newBinary(){if(!confirmDiscardBin())return;binOffset=0;binDraft=false;bin={bytes:new Uint8Array(),base:0,entry:0,format:'S1',sourceName:'',text:'',split:1,dirty:false};tab='easybin';render();}
+async function loadBinFiles(e){if(!confirmDiscardBin()){e.target.value='';return;}binDraft=false;for(const f of e.target.files){const ext=f.name.split('.').pop().toLowerCase();if(ext==='bin'){binOffset=0;bin.outputLength=undefined;bin.bytes=new Uint8Array(await f.arrayBuffer());bin.base=parseAddr($('#bin-base')?.value||'0');bin.entry=bin.base;bin.sourceName=f.name;bin.text='';bin.dirty=false;}else{const text=await f.text(),parsed=parseSRecord(text);if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}const bytes=denseBytes(parsed.bytes);binOffset=0;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.sourceName=f.name;bin.text=text;bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';bin.dirty=false;}}tab='easybin';render();e.target.value='';}
+function loadSrecText(){const input=$('#bin-srecord');if(!input.value.trim()){showToast('Paste S-record lines into the text area first.');input.focus();return;}if(!confirmDiscardBin())return;const parsed=parseSRecord(input.value);if(parsed.errors.length){showToast(`Line ${parsed.errors[0].line}: ${parsed.errors[0].message}`);return;}let bytes;try{bytes=denseBytes(parsed.bytes);}catch(error){showToast(error.message);return;}binOffset=0;bin.dirty=false;binDraft=false;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.text=input.value;bin.sourceName='Pasted S-record';bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';render();}
 function binaryOutput(){
   const base=parseAddr($('#bin-base')?.value??bin.base);
   const end=parseAddr($('#bin-end')?.value??(bin.base+bin.bytes.length-1));
@@ -899,7 +923,7 @@ function saveSrec(){
   if(!bin.bytes.length){showToast('Load or create binary data first.');return;}
   try {
     const base=parseAddr($('#bin-base')?.value??bin.base),entry=parseAddr($('#bin-entry')?.value??bin.entry);
-    const text=toSRecord(binaryOutput(),base,entry,bin.format);bin.text=text;$('#bin-srecord').value=text;
+    const text=toSRecord(binaryOutput(),base,entry,bin.format);bin.text=text;$('#bin-srecord').value=text;binDraft=false;
     const ext=({S1:'s68',S2:'s28',S3:'s37'})[bin.format];
     download(`${basename(bin.sourceName||'output')}.${ext}`,text,'text/plain');bin.dirty=false;showToast('S-record saved.');
   } catch(err){showToast(err.message||String(err));}
@@ -911,7 +935,7 @@ function exportBin(){
 }
 function exportSplit(){
   if(!bin.bytes.length){showToast('No bytes to export.');return;}
-  try{splitBinary(binaryOutput(),bin.split).forEach((part,i)=>download(`${basename(bin.sourceName||'output')}${bin.split>1?`_${i}`:''}.bin`,part));}catch(err){showToast(err.message);}
+  try{splitBinary(binaryOutput(),bin.split).forEach((part,i)=>download(`${basename(bin.sourceName||'output')}${bin.split>1?`_${i}`:''}.bin`,part));bin.dirty=false;}catch(err){showToast(err.message);}
 }
 
 function copyBin(){const text=Array.from({length:Math.ceil(bin.bytes.length/16)},(_,r)=>`${hex(bin.base+r*16,6)}  ${[...bin.bytes.slice(r*16,r*16+16)].map(x=>hex(x,2)).join(' ')}`).join('\n');return copyText(text,'Binary dump copied.');}

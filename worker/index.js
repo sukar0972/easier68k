@@ -67,14 +67,16 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     const { results } = await db.prepare(
       'SELECT name, version, updated_at AS updatedAt FROM source_files WHERE owner_id = ? ORDER BY name'
     ).bind(owner).all();
+    const unmeasured = await measureAttachments(db, env, owner);
     const usage = await db.prepare(`
-      SELECT (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ?)
-           + (SELECT coalesce(sum(${BYTES}), 0) FROM source_file_history WHERE owner_id = ?) AS source,
+      SELECT (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ?) AS files,
+             (SELECT coalesce(sum(${BYTES}), 0) FROM source_file_history WHERE owner_id = ?) AS history,
              (SELECT coalesce(sum(attachment_bytes), 0) FROM source_files WHERE owner_id = ?) AS attachments
     `).bind(owner, owner, owner).first();
     return reply({ files: results, usage: {
-      source: usage.source, sourceLimit: MAX_ACCOUNT_SOURCE_BYTES,
+      source: usage.files + usage.history, history: usage.history, sourceLimit: MAX_ACCOUNT_SOURCE_BYTES,
       attachments: usage.attachments, attachmentLimit: MAX_ACCOUNT_ATTACHMENT_BYTES,
+      ...(unmeasured && { attachmentsIncomplete: true }),
     } });
   }
 
@@ -153,11 +155,10 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
   if (content.includes('\0')) return error('Source files must contain text.', 400);
 
   const sourceBytes = new TextEncoder().encode(content).length;
-  const { used } = await db.prepare(`SELECT coalesce(sum(${BYTES}), 0) AS used FROM source_files WHERE owner_id = ? AND name <> ?`)
-    .bind(owner, name).first();
-  if (used + sourceBytes > MAX_ACCOUNT_SOURCE_BYTES) {
-    return error(`Your account can store up to ${mib(MAX_ACCOUNT_SOURCE_BYTES)} of source text and your other files use ${mib(used)}. Delete source files you no longer need in Cloud files.`, 413);
-  }
+  // An early, friendly answer. The write statements below check the same budgets again
+  // atomically, so saves running at the same time cannot together exceed them.
+  const overSource = await budgetError(db, owner, name, sourceBytes);
+  if (overSource) return overSource;
 
   const next = crypto.randomUUID();
   let attachmentKey = null;
@@ -167,12 +168,10 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     const invalid = validateCloudBinaries(binaries);
     if (invalid) return error(invalid.error, invalid.status);
     attachmentBytes = cloudBinariesBytes(binaries);
-    const { attached } = await db.prepare('SELECT coalesce(sum(attachment_bytes), 0) AS attached FROM source_files WHERE owner_id = ? AND name <> ?')
-      .bind(owner, name).first();
-    if (attached + attachmentBytes > MAX_ACCOUNT_ATTACHMENT_BYTES) {
-      return error(`Attachments for your account can total up to ${mib(MAX_ACCOUNT_ATTACHMENT_BYTES)}; other files already use ${mib(attached)} and these are ${mib(attachmentBytes)}.`, 413);
-    }
     if (!env.BINARIES) return error('Cloud attachments are unavailable.', 503);
+    await measureAttachments(db, env, owner);
+    const overAttachments = await budgetError(db, owner, name, sourceBytes, attachmentBytes);
+    if (overAttachments) return overAttachments;
     if (!create) {
       previous = await db.prepare('SELECT attachment_key AS attachmentKey FROM source_files WHERE owner_id = ? AND name = ? AND version = ?')
         .bind(owner, name, version).first();
@@ -184,34 +183,44 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     }
   }
   const updatedAt = Date.now();
+  let keptHistory = false;
   if (!create) {
     // Keep the copy this write replaces. If the write then loses a race, the kept row is
     // the current version, which the history listing leaves out.
     const reviewed = request.headers.get('X-Replace-Reviewed') === '1';
-    await db.prepare(`
+    keptHistory = (await db.prepare(`
       INSERT OR IGNORE INTO source_file_history (owner_id, name, version, content, updated_at, replaced_at)
       SELECT owner_id, name, version, content, updated_at, ? FROM source_files f
       WHERE owner_id = ? AND name = ? AND version = ? AND content <> ?
         AND (? OR NOT EXISTS (SELECT 1 FROM source_file_history h
           WHERE h.owner_id = f.owner_id AND h.name = f.name AND h.replaced_at > ?))
-    `).bind(updatedAt, owner, name, version, content, Number(reviewed), updatedAt - HISTORY_CHECKPOINT_MS).run();
+    `).bind(updatedAt, owner, name, version, content, Number(reviewed), updatedAt - HISTORY_CHECKPOINT_MS).run()).meta.changes > 0;
   }
   const result = create
     ? await db.prepare(`
         INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes)
         SELECT ?, ?, ?, ?, ?, ?, ?
-        WHERE (SELECT count(*) FROM source_files WHERE owner_id = ?) < ?
+        WHERE (SELECT count(*) FROM source_files WHERE owner_id = ?) < ? AND ${WITHIN_BUDGETS}
         ON CONFLICT(owner_id, name) DO NOTHING
-      `).bind(owner, name, content, next, updatedAt, attachmentKey, attachmentBytes, owner, MAX_FILES).run()
+      `).bind(owner, name, content, next, updatedAt, attachmentKey, attachmentBytes, owner, MAX_FILES,
+        ...budgetArgs(owner, name, sourceBytes, bundled, attachmentBytes)).run()
     : await db.prepare(`
         UPDATE source_files SET content = ?, version = ?, updated_at = ?,
           attachment_key = CASE WHEN ? THEN ? ELSE attachment_key END,
           attachment_bytes = CASE WHEN ? THEN ? ELSE attachment_bytes END
-        WHERE owner_id = ? AND name = ? AND version = ?
-      `).bind(content, next, updatedAt, Number(bundled), attachmentKey, Number(bundled), attachmentBytes, owner, name, version).run();
+        WHERE owner_id = ? AND name = ? AND version = ? AND ${WITHIN_BUDGETS}
+      `).bind(content, next, updatedAt, Number(bundled), attachmentKey, Number(bundled), attachmentBytes, owner, name, version,
+        ...budgetArgs(owner, name, sourceBytes, bundled, attachmentBytes)).run();
 
   if (!result.meta.changes) {
     if (attachmentKey) await removeAttachment(env, attachmentKey);
+    // The copy kept above is not history if this file was not replaced after all.
+    if (keptHistory) {
+      await db.prepare(`DELETE FROM source_file_history WHERE owner_id = ? AND name = ? AND version = ?
+        AND version = (SELECT version FROM source_files WHERE owner_id = ? AND name = ?)`).bind(owner, name, version, owner, name).run();
+    }
+    const over = await budgetError(db, owner, name, sourceBytes, bundled ? attachmentBytes : undefined);
+    if (over) return over;
     if (create) {
       const existing = await db.prepare(
         'SELECT 1 FROM source_files WHERE owner_id = ? AND name = ?'
@@ -230,6 +239,54 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
   }
   await trimHistory(db, owner);
   return reply({ name, version: next, updatedAt }, create ? 201 : 200);
+}
+
+// Current files only: history is trimmed to make room (trimHistory). `name` is the file
+// being written, whose own old text and attachments it replaces.
+const WITHIN_BUDGETS = `
+  (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ? AND name <> ?) + ? <= ?
+  AND (? = 0 OR (SELECT coalesce(sum(attachment_bytes), 0) FROM source_files WHERE owner_id = ? AND name <> ?) + ? <= ?)`;
+const budgetArgs = (owner, name, sourceBytes, bundled, attachmentBytes) => [
+  owner, name, sourceBytes, MAX_ACCOUNT_SOURCE_BYTES,
+  Number(bundled), owner, name, attachmentBytes, MAX_ACCOUNT_ATTACHMENT_BYTES,
+];
+
+/** The 413 answer if writing `name` with these sizes would exceed a budget, else null. */
+async function budgetError(db, owner, name, sourceBytes, attachmentBytes) {
+  const { files, attached } = await db.prepare(`
+    SELECT (SELECT coalesce(sum(${BYTES}), 0) FROM source_files WHERE owner_id = ? AND name <> ?) AS files,
+           (SELECT coalesce(sum(attachment_bytes), 0) FROM source_files WHERE owner_id = ? AND name <> ?) AS attached
+  `).bind(owner, name, owner, name).first();
+  if (files + sourceBytes > MAX_ACCOUNT_SOURCE_BYTES) {
+    return error(`Your account can store up to ${mib(MAX_ACCOUNT_SOURCE_BYTES)} of source text and your other files use ${mib(files)}. Delete source files you no longer need in Cloud files.`, 413);
+  }
+  if (attachmentBytes !== undefined && attached + attachmentBytes > MAX_ACCOUNT_ATTACHMENT_BYTES) {
+    return error(`Attachments for your account can total up to ${mib(MAX_ACCOUNT_ATTACHMENT_BYTES)}; other files already use ${mib(attached)} and these are ${mib(attachmentBytes)}.`, 413);
+  }
+  return null;
+}
+
+/**
+ * Measures attachments saved before their size was tracked (attachment_bytes NULL) and
+ * records the size. Resolves the number that could not be read, which stay uncounted.
+ */
+async function measureAttachments(db, env, owner) {
+  const { results } = await db.prepare(
+    'SELECT name, attachment_key AS key FROM source_files WHERE owner_id = ? AND attachment_bytes IS NULL AND attachment_key IS NOT NULL'
+  ).bind(owner).all();
+  let unmeasured = 0;
+  for (const { name, key } of results) {
+    try {
+      const stored = await env.BINARIES?.get(key);
+      if (!stored) { unmeasured++; continue; }
+      const bytes = cloudBinariesBytes(await stored.json());
+      await db.prepare('UPDATE source_files SET attachment_bytes = ? WHERE owner_id = ? AND name = ? AND attachment_key = ? AND attachment_bytes IS NULL')
+        .bind(bytes, owner, name, key).run();
+    } catch {
+      unmeasured++;
+    }
+  }
+  return unmeasured;
 }
 
 /** Deletes the account's oldest history until source text fits MAX_ACCOUNT_SOURCE_BYTES. */

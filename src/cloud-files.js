@@ -69,7 +69,9 @@ export function saveCloudSource(source, files, session = getSessionId()) {
 // Cloud autosave waits for a pause in typing and writes each file at most once per
 // interval, to stay within the free plan's daily database writes. Local autosave is
 // unaffected, and pending edits are written at once when the person switches files or
-// leaves the tab (flushCloudAutosaves).
+// leaves the tab (flushCloudAutosaves). The interval is per tab: other tabs and devices
+// keep their own. A flush while the page is closing is best effort, since the browser
+// may stop the request; the local copy is what reloading restores.
 const AUTOSAVE_PAUSE_MS = 900;
 export const AUTOSAVE_INTERVAL_MS = Number(import.meta.env?.VITE_CLOUD_AUTOSAVE_INTERVAL_MS) || 30_000;
 const autosaveTimers = new Map(); // name -> { timer, run }
@@ -79,7 +81,7 @@ const lastCloudWrite = new Map(); // name -> time of this tab's last write
 export function flushCloudAutosaves() {
   for (const { timer, run } of [...autosaveTimers.values()]) {
     clearTimeout(timer);
-    run();
+    run(true);
   }
 }
 
@@ -96,23 +98,32 @@ export function scheduleCloudAutosave(name, doc, readSource, report) {
     report('signed-out');
     return;
   }
-  // The queued write checks for a link after any first save still in flight.
-  const run = async () => {
+  // The queued write checks for a link after any first save still in flight, and checks
+  // the interval again then: a Save that finished while this write waited counts too.
+  // `flush` (switching files, hiding the tab) writes without waiting for the interval.
+  const run = async (flush = false) => {
     if (autosaveTimers.get(name)?.run !== run) return;
     autosaveTimers.delete(name);
     try {
       const result = await queueCloudOperation(() => {
         const content = readSource();
         if (content === undefined || session !== getSessionId()) return 'skipped';
+        const wait = (lastCloudWrite.get(name) ?? -Infinity) + AUTOSAVE_INTERVAL_MS - Date.now();
+        if (!flush && wait > 0) return { wait };
         return writeCloudSource({ name, content, doc }, undefined, session, true);
       });
+      if (result?.wait) {
+        // Not yet: try again when the interval ends, unless a newer edit rescheduled it.
+        if (!autosaveTimers.has(name)) autosaveTimers.set(name, { timer: setTimeout(run, result.wait), run });
+        return;
+      }
       if (result !== 'skipped') report(result === true ? 'saved' : result);
     } catch (error) {
       report(error.status === 409 ? 'conflict' : 'failed', error);
     }
   };
   const wait = Math.max(AUTOSAVE_PAUSE_MS, (lastCloudWrite.get(name) ?? -Infinity) + AUTOSAVE_INTERVAL_MS - Date.now());
-  autosaveTimers.set(name, { timer: setTimeout(run, wait), run });
+  autosaveTimers.set(name, { timer: setTimeout(() => run(), wait), run });
 }
 
 async function putCloudSource({ name, content, binaries, doc }, version, session, reviewed = false) {
@@ -175,7 +186,7 @@ export function firstDifference(cloudText, localText) {
  * Shows how the account copy differs from the editor and resolves 'replace' or 'keep'.
  * Keep is focused and is what Escape or closing the dialog chooses.
  */
-function reviewReplacement({ name, cloudContent, localContent, updatedAt, changed }) {
+function reviewReplacement({ name, cloudContent, localContent, updatedAt, changed, keepsHistory }) {
   return new Promise(resolve => {
     const dialog = element('dialog', 'cloud-review');
     dialog.dataset.cloudReview = '';
@@ -197,8 +208,13 @@ function reviewReplacement({ name, cloudContent, localContent, updatedAt, change
         element('dt', '', 'This editor'), element('dd', '', difference.local ?? '(no line)'));
       body.append(table);
     }
-    body.append(element('p', 'small text-body-secondary',
-      'Replacing keeps the old account copy under Cloud files → History. To use the account copy instead, keep it and open it from Cloud files.'));
+    // The server keeps the replaced copy only while the account has room (worker/index.js).
+    body.append(element('p', 'small text-body-secondary', keepsHistory === false
+      ? 'Your account is too close to its 10.0 MiB source limit to keep the old account copy in History. Download it first if you might need it.'
+      : keepsHistory
+        ? 'Replacing keeps the old account copy under Cloud files → History while your account has room (older history is removed first near the 10.0 MiB limit).'
+        : 'Replacing usually keeps the old account copy under Cloud files → History, unless your account is near its storage limit. Download it first to be sure.'));
+    body.append(element('p', 'small text-body-secondary', 'To use the account copy instead, keep it and open it from Cloud files.'));
     const status = element('p', 'small');
     status.setAttribute('role', 'status');
     const actions = element('div', 'dialog-actions');
@@ -233,12 +249,19 @@ function reviewReplacement({ name, cloudContent, localContent, updatedAt, change
  * the account copy already matches, or false when the person keeps the account copy.
  */
 async function reviewCloudCopy({ name, content, binaries }, files, session, changed) {
-  const listed = (files ?? (await request('', {}, session)).files).find(file => file.name === name);
+  let usage;
+  if (!files) ({ files, usage } = await request('', {}, session));
+  const listed = files.find(file => file.name === name);
   if (!listed) return { version: null };
   const cloud = await request(pathFor(name), {}, session);
   if (cloud.content === content) return binaries === undefined ? { adopt: cloud.version } : { version: cloud.version };
   if (session !== getSessionId()) throw new Error('Your sign-in changed. Try saving again.');
-  const choice = await reviewReplacement({ name, cloudContent: cloud.content, localContent: content, updatedAt: cloud.updatedAt ?? listed.updatedAt, changed });
+  usage ??= (await request('', {}, session).catch(() => null))?.usage;
+  // The replaced copy stays in History if current files plus the new text fit the budget.
+  const keepsHistory = usage && usage.history !== undefined
+    ? usage.source - usage.history + new TextEncoder().encode(content).length <= usage.sourceLimit
+    : undefined;
+  const choice = await reviewReplacement({ name, cloudContent: cloud.content, localContent: content, updatedAt: cloud.updatedAt ?? listed.updatedAt, changed, keepsHistory });
   return choice === 'replace' ? { version: cloud.version, reviewed: true } : false;
 }
 
@@ -309,7 +332,8 @@ export function openCloudFiles(dialog, activeSource, openSource) {
     let usage;
     ({ files, usage } = await request('', {}, session));
     if (usage && usageLine) {
-      usageLine.textContent = `Account storage: ${mib(usage.source)} of ${mib(usage.sourceLimit)} source text (including history), ${mib(usage.attachments)} of ${mib(usage.attachmentLimit)} attachments.`;
+      usageLine.textContent = `Account storage: ${mib(usage.source)} of ${mib(usage.sourceLimit)} source text (including history), ${mib(usage.attachments)} of ${mib(usage.attachmentLimit)} attachments.`
+        + (usage.attachmentsIncomplete ? ' Some older attachments could not be measured yet and are not counted.' : '');
     }
     files.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
     renderFiles();
