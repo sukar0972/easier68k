@@ -3,6 +3,10 @@ import { MAX_BUNDLE_BYTES, validateCloudBinaries } from '../src/cloud-binaries.j
 
 const MAX_BYTES = 256 * 1024;
 const MAX_FILES = 200;
+// Earlier versions kept per file: every replacement the person reviewed, plus a
+// checkpoint of ordinary saves at most every HISTORY_CHECKPOINT_MS.
+export const HISTORY_KEEP = 5;
+export const HISTORY_CHECKPOINT_MS = 15 * 60 * 1000;
 const jwksByIssuer = new Map();
 const headers = { 'Cache-Control': 'no-store' };
 const reply = (value, status = 200) => Response.json(value, { status, headers });
@@ -70,9 +74,26 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     return error('Only .X68 and .ASM filenames are supported.', 400);
   }
 
+  const query = new URL(request.url).searchParams;
+  if (request.method === 'GET' && query.has('history')) {
+    const { results } = await db.prepare(`
+      SELECT h.version, h.updated_at AS updatedAt, h.replaced_at AS replacedAt FROM source_file_history h
+      WHERE h.owner_id = ? AND h.name = ?
+        AND h.version IS NOT (SELECT version FROM source_files WHERE owner_id = h.owner_id AND name = h.name)
+      ORDER BY h.replaced_at DESC, h.updated_at DESC
+    `).bind(owner, name).all();
+    return reply({ versions: results });
+  }
+  if (request.method === 'GET' && query.has('version')) {
+    const earlier = await db.prepare(
+      'SELECT name, content, version, updated_at AS updatedAt FROM source_file_history WHERE owner_id = ? AND name = ? AND version = ?'
+    ).bind(owner, name, query.get('version')).first();
+    return earlier ? reply(earlier) : error('That earlier version is no longer kept.', 404);
+  }
+
   if (request.method === 'GET') {
     const file = await db.prepare(
-      'SELECT name, content, version, attachment_key AS attachmentKey FROM source_files WHERE owner_id = ? AND name = ?'
+      'SELECT name, content, version, updated_at AS updatedAt, attachment_key AS attachmentKey FROM source_files WHERE owner_id = ? AND name = ?'
     ).bind(owner, name).first();
     if (!file) return error('File not found.', 404);
     const { attachmentKey, ...source } = file;
@@ -95,6 +116,7 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
       'DELETE FROM source_files WHERE owner_id = ? AND name = ? AND version = ? RETURNING attachment_key AS attachmentKey'
     ).bind(owner, name, version).first();
     if (deleted?.attachmentKey) await removeAttachment(env, deleted.attachmentKey);
+    if (deleted) await db.prepare('DELETE FROM source_file_history WHERE owner_id = ? AND name = ?').bind(owner, name).run();
     return deleted
       ? new Response(null, { status: 204, headers })
       : error('The cloud file changed or no longer exists. Reopen the file list.', 409);
@@ -134,6 +156,18 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     }
   }
   const updatedAt = Date.now();
+  if (!create) {
+    // Keep the copy this write replaces. If the write then loses a race, the kept row is
+    // the current version, which the history listing leaves out.
+    const reviewed = request.headers.get('X-Replace-Reviewed') === '1';
+    await db.prepare(`
+      INSERT OR IGNORE INTO source_file_history (owner_id, name, version, content, updated_at, replaced_at)
+      SELECT owner_id, name, version, content, updated_at, ? FROM source_files f
+      WHERE owner_id = ? AND name = ? AND version = ? AND content <> ?
+        AND (? OR NOT EXISTS (SELECT 1 FROM source_file_history h
+          WHERE h.owner_id = f.owner_id AND h.name = f.name AND h.replaced_at > ?))
+    `).bind(updatedAt, owner, name, version, content, Number(reviewed), updatedAt - HISTORY_CHECKPOINT_MS).run();
+  }
   const result = create
     ? await db.prepare(`
         INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key)
@@ -158,6 +192,13 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     return error('The cloud file changed or already exists. Reopen the file list.', 409);
   }
   if (previous?.attachmentKey) await removeAttachment(env, previous.attachmentKey);
+  if (!create) {
+    await db.prepare(`
+      DELETE FROM source_file_history WHERE owner_id = ? AND name = ? AND version NOT IN (
+        SELECT version FROM source_file_history WHERE owner_id = ? AND name = ?
+        ORDER BY replaced_at DESC, updated_at DESC LIMIT ?)
+    `).bind(owner, name, owner, name, HISTORY_KEEP).run();
+  }
   return reply({ name, version: next, updatedAt }, create ? 201 : 200);
 }
 

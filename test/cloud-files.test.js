@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { SignJWT, generateKeyPair, exportJWK } from 'jose';
-import worker from '../worker/index.js';
+import worker, { handleFiles, HISTORY_CHECKPOINT_MS, HISTORY_KEEP } from '../worker/index.js';
 
 test('cloud source files require a Clerk session and isolate revisions by owner', async t => {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
   database.exec(readFileSync(new URL('../migrations/0001_source_files.sql', import.meta.url), 'utf8'));
   database.exec(readFileSync(new URL('../migrations/0002_binary_attachments.sql', import.meta.url), 'utf8'));
+  database.exec(readFileSync(new URL('../migrations/0003_source_history.sql', import.meta.url), 'utf8'));
   const objects = new Map();
   const BINARIES = {
     put: async (key, value) => objects.set(key, value),
@@ -90,4 +91,57 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   const removed = await bundle('/ExactLimit.X68', {}, (await atLimit.json()).version);
   assert.equal(removed.status, 200);
   assert.equal(objects.size, 0);
+});
+
+test('cloud history keeps reviewed replacements and occasional checkpoints, per owner', async t => {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql'])
+    database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  const DB = {
+    prepare: sql => ({
+      bind: (...args) => ({
+        first: async () => database.prepare(sql).get(...args) ?? null,
+        all: async () => ({ results: database.prepare(sql).all(...args) }),
+        run: async () => ({ meta: database.prepare(sql).run(...args) }),
+      }),
+    }),
+  };
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const env = { DB, CLERK_ISSUER: 'https://clerk.test' };
+  const call = (owner, path, options = {}) => handleFiles(new Request('https://easier68k.test/api/files' + path, options), env, async () => owner);
+  const json = async response => { assert.ok(response.ok, `status ${response.status}`); return response.json(); };
+  let version;
+  const put = async (owner, content, { reviewed = false } = {}) => {
+    const headers = { 'Content-Type': 'text/plain', ...(version ? { 'If-Match': `"${version}"` } : { 'If-None-Match': '*' }), ...(reviewed && { 'X-Replace-Reviewed': '1' }) };
+    ({ version } = await json(await call(owner, '/A.X68', { method: 'PUT', body: content, headers })));
+  };
+  const history = async (owner = 'user_alice') => (await json(await call(owner, '/A.X68?history'))).versions;
+  const earlier = async (v, owner = 'user_alice') => call(owner, `/A.X68?version=${v}`);
+
+  await put('user_alice', 'v1');
+  assert.deepEqual(await history(), [], 'creating keeps nothing');
+  now += 1000; await put('user_alice', 'v2');
+  assert.equal((await history()).length, 1, 'the first change after a quiet period is a checkpoint');
+  now += 1000; await put('user_alice', 'v3');
+  assert.equal((await history()).length, 1, 'ordinary saves within the checkpoint interval are not kept');
+  now += 1000; await put('user_alice', 'v3', { reviewed: true });
+  assert.equal((await history()).length, 1, 'unchanged content is never kept');
+  now += 1000; await put('user_alice', 'v4', { reviewed: true });
+  let versions = await history();
+  assert.equal(versions.length, 2, 'a reviewed replacement is always kept');
+  assert.equal((await json(await earlier(versions[0].version))).content, 'v3');
+  assert.equal((await json(await earlier(versions[1].version))).content, 'v1');
+  assert.equal((await earlier(versions[0].version, 'user_bob')).status, 404, 'another owner cannot read it');
+  assert.deepEqual(await history('user_bob'), []);
+  now += HISTORY_CHECKPOINT_MS + 1; await put('user_alice', 'v5');
+  assert.equal((await history()).length, 3, 'a later checkpoint');
+  for (let i = 6; i < 6 + HISTORY_KEEP; i++) { now += 1000; await put('user_alice', `v${i}`, { reviewed: true }); }
+  versions = await history();
+  assert.equal(versions.length, HISTORY_KEEP, 'only the newest versions are kept');
+  assert.equal((await json(await earlier(versions[0].version))).content, `v${4 + HISTORY_KEEP}`);
+  assert.equal((await call('user_alice', '/A.X68', { method: 'DELETE', headers: { 'If-Match': `"${version}"` } })).status, 204);
+  assert.equal(database.prepare('SELECT count(*) AS n FROM source_file_history').get().n, 0, 'deleting the file removes its history');
+  assert.equal((await earlier(versions[0].version)).status, 404);
 });

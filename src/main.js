@@ -89,7 +89,8 @@ function documentId(name){if(!documentIds.has(name))documentIds.set(name,++docum
 function replaceDocument(name){documentIds.set(name,++documentCounter);cloudFiles.delete(name);unsavedFiles.delete(name);}
 function resetDocuments(){documentIds=new Map();cloudFiles.clear();unsavedFiles.clear();}
 function projectSnapshot(source=project){return JSON.stringify([source?.name,source?.files,source?.binaries??{}]);}
-function hasUnsavedLocalWork(){const stored=readStore().project;return projectSnapshot(project)!==(stored?projectSnapshot(stored):initialSnapshot);}
+// EASyBIN edits are never stored, so unexported ones also count as unsaved.
+function hasUnsavedLocalWork(){const stored=readStore().project;return bin.dirty||projectSnapshot(project)!==(stored?projectSnapshot(stored):initialSnapshot);}
 function readStore(){
   try {
     const value = JSON.parse(localStorage.getItem(storeKey) || localStorage.getItem(legacyStoreKey) || '{}');
@@ -979,7 +980,7 @@ initializeAccountControls(() => {
     </div>
   `);
   const dialog = $('#dialog');
-  openCloudFiles(dialog, source, ({ name, content, binaries = {} }) => {
+  openCloudFiles(dialog, source, ({ name, content, binaries = {} }, { earlier } = {}) => {
     if (!confirmReplace(name, content)) return false;
     for (const [filename, data] of Object.entries(binaries)) {
       if (!confirmReplace(filename, data)) return false;
@@ -992,7 +993,8 @@ initializeAccountControls(() => {
     dialog.close();
     persist();
     render();
-    setStatus(`Opened ${name} from your account`);
+    setStatus(earlier === undefined ? `Opened ${name} from your account`
+      : `Opened the version of ${name} saved ${new Date(earlier).toLocaleString()}. Save to make it your account copy.`);
     return documentId(name);
   });
 });

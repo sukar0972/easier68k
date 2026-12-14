@@ -154,7 +154,8 @@ export const ACTIONS = {
 
   /**
    * Cloud files through the fake Clerk of the test build (test/ide/fake-clerk.js).
-   * Signs in as Ada first if nobody is signed in, answers confirm() with OK, and waits
+   * Signs in as Ada first if nobody is signed in, answers confirm() with OK and the
+   * replacement review with Replace, and waits
    * for the app to finish. The outcome goes to window.__cloudAction for the readers.
    *   save            Cloud files → Save <active file> to account
    *   open [name]     Cloud files → Open <name> (default: the active file)
@@ -200,7 +201,11 @@ export const ACTIONS = {
         if (save.disabled || result.text === null) { dialog.close(); return; }
         result.attempted = true;
         save.click();
-        await until(() => idle() && /^Saved |failed|changed|unavailable|Sign in|Reopen|Replace/i.test(panelStatus() ?? ""), 5000);
+        // A replacement is reviewed in its own dialog; answer it like confirm() with Replace.
+        await until(() => {
+          document.querySelector('dialog[data-cloud-review][open] [data-review="replace"]')?.click();
+          return idle() && /^Saved |failed|changed|unavailable|Sign in|Reopen|Replace/i.test(panelStatus() ?? "");
+        }, 5000);
         result.status = panelStatus();
         result.ok = result.status === `Saved ${result.file} to your account.`;
         dialog.close();
