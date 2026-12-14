@@ -421,6 +421,27 @@ feature('Breakpoints', async () => {
   assert.deepEqual([bp.badge, bp.stored], [0, []]);
 });
 
+feature('Debugger demo', async () => {
+  await d('click', 'Help > Debugger demo');
+  await d('wait', '.demo-coach[data-phase="break"]');
+  assert.match(await d('read', 'console'), /Breakpoint at DEBUGDEMO\.X68:5/);
+  assert.match((await d('read', 'text', '.sim-code-row.pc-line code'))[0], /BSR\s+ADDTWO/);
+  assert.equal((await d('read', 'registers')).A7, '01000000');
+  await d('press', 'F11');
+  await d('wait', '.demo-coach[data-phase="inside"]');
+  assert.equal((await d('read', 'registers')).A7, '00FFFFFC');
+  assert.equal(await evalPage("[...document.querySelectorAll('.register-cell.changed span')].map(e => e.textContent).join()"), 'A7');
+  await d('press', 'F11');
+  await d('press', 'F11');
+  await d('wait', '.demo-coach[data-phase="returned"]');
+  assert.equal((await d('read', 'registers')).A7, '01000000');
+  await d('press', 'F5');
+  await d('wait', '.demo-coach[data-phase="done"]');
+  assert.equal((await d('read', 'registers')).D0, '0000000C');
+  const files = await evalPage("[...document.querySelectorAll('.tree-file[data-file]')].map(e => e.dataset.file).join()");
+  assert.equal(files, 'HELLO.X68,DEBUGDEMO.X68', 'the demo is added beside the existing file');
+});
+
 feature('CPU registers and flags', async () => {
   await assembled('hello');
   await d('click', 'Trace into');
