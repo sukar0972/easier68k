@@ -142,7 +142,7 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
       db.prepare(`DELETE FROM source_file_history WHERE owner_id = ? AND name = ?
         AND NOT EXISTS (SELECT 1 FROM source_files WHERE owner_id = ? AND name = ?)`).bind(owner, name, owner, name),
     ]);
-    if (deleted?.attachmentKey) await removeAttachment(env, deleted.attachmentKey);
+    if (deleted?.attachmentKey) await removeAttachment(db, env, deleted.attachmentKey);
     return deleted
       ? new Response(null, { status: 204, headers })
       : error('The cloud file changed or no longer exists. Reopen the file list.', 409);
@@ -234,20 +234,23 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
   try {
     written = (await db.batch(statements))[create ? 0 : 1].meta.changes > 0;
   } catch (failure) {
-    // The batch may have committed before the error reached the Worker. Only remove the
-    // attachments staged for it once the database shows it did not.
-    const committed = await db.prepare('SELECT 1 AS found FROM source_files WHERE owner_id = ? AND name = ? AND version = ?')
-      .bind(owner, name, next).first().then(row => Boolean(row), () => undefined);
-    if (committed === undefined) throw failure;
+    // The batch may have committed before the error reached the Worker, and a later save
+    // may already have replaced this revision while keeping its attachments. It committed
+    // if the revision, its history copy, or its attachments are found; removeAttachment
+    // keeps attachments that are still used, or when it cannot tell.
+    const committed = await db.prepare(`
+      SELECT EXISTS (SELECT 1 FROM source_files WHERE owner_id = ? AND (version = ? OR attachment_key = ?))
+          OR EXISTS (SELECT 1 FROM source_file_history WHERE owner_id = ? AND name = ? AND version = ?) AS found
+    `).bind(owner, next, attachmentKey, owner, name, next).first().then(row => Boolean(row?.found), () => undefined);
     if (!committed) {
-      if (attachmentKey) await removeAttachment(env, attachmentKey);
+      if (committed === false && attachmentKey) await removeAttachment(db, env, attachmentKey);
       throw failure;
     }
     written = true;
   }
 
   if (!written) {
-    if (attachmentKey) await removeAttachment(env, attachmentKey);
+    if (attachmentKey) await removeAttachment(db, env, attachmentKey);
     const over = await budgetError(db, owner, name, sourceBytes, bundled ? attachmentBytes : undefined);
     if (over) return over;
     if (create) {
@@ -258,7 +261,7 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     }
     return error('The cloud file changed or already exists. Reopen the file list.', 409);
   }
-  if (previous?.attachmentKey) await removeAttachment(env, previous.attachmentKey);
+  if (previous?.attachmentKey) await removeAttachment(db, env, previous.attachmentKey);
   return reply({ name, version: next, updatedAt }, create ? 201 : 200);
 }
 
@@ -331,8 +334,10 @@ function trimHistory(db, owner) {
   `).bind(owner, owner, owner, MAX_ACCOUNT_SOURCE_BYTES);
 }
 
-async function removeAttachment(env, key) {
+/** Removes an attachment set from storage unless a source file still uses it, or that cannot be checked. */
+async function removeAttachment(db, env, key) {
   try {
+    if (await db.prepare('SELECT 1 FROM source_files WHERE attachment_key = ?').bind(key).first()) return;
     await env.BINARIES?.delete(key);
   } catch {
     console.warn('Cloud attachment cleanup failed');

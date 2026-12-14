@@ -143,6 +143,37 @@ test('a save commits its revision and its history together', async t => {
   assert.deepEqual((await json(await lost.call('/A.X68'))).binaries, { 'T.BIN': 'AAAA' }, 'its attachments are kept');
 });
 
+test('a save whose reply was lost keeps attachments that a later save still uses', async t => {
+  // The reply to an attachment save is lost after it commits, and a plain save from
+  // another tab lands before the Worker checks: the file now has a newer revision that
+  // still uses those attachments.
+  let s;
+  const hooks = {
+    failAfter: text => /UPDATE source_files SET content/.test(text) && hooks.armed,
+    lostReply: async () => {
+      hooks.armed = false;
+      await json(await s.save('A.X68', ' LATER', { version: s.row('A.X68').version }));
+    },
+  };
+  s = store(t, { hooks });
+  const first = await json(await s.save('A.X68', ' NOP'));
+  hooks.armed = true;
+  const response = await s.save('A.X68', ' MOVE', { binaries: { 'T.BIN': 'AAAA' }, version: first.version });
+  assert.equal(response.status, 200, 'the save committed, so it is reported as saved');
+  const file = await json(await s.call('/A.X68'));
+  assert.equal(file.content, ' LATER');
+  assert.deepEqual(file.binaries, { 'T.BIN': 'AAAA' }, 'the attachments the file uses are kept');
+
+  // When the Worker cannot tell whether its save committed, it keeps the attachments.
+  const unsure = store(t, { hooks: {
+    failAfter: text => /UPDATE source_files SET content/.test(text),
+    fail: text => /AS found/.test(text),
+  } });
+  const v = (await json(await unsure.save('B.X68', ' NOP'))).version;
+  await assert.rejects(unsure.save('B.X68', ' MOVE', { binaries: { 'T.BIN': 'AAAA' }, version: v }));
+  assert.deepEqual(JSON.parse(unsure.objects.get(unsure.row('B.X68').attachment_key)), { 'T.BIN': 'AAAA' });
+});
+
 test('attachments replaced by an earlier Worker after a rollback are measured again', async t => {
   const s = store(t);
   await json(await s.save('A.X68', ' NOP', { binaries: { 'T.BIN': 'AA==' } }));

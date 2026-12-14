@@ -3,6 +3,8 @@
 //   fail(sql)       the statement throws (inside a batch, the whole batch rolls back)
 //   failAfter(sql)  the statement's write commits, then the reply is lost: it throws after
 //                   running on its own, or after its batch commits
+//   lostReply()     awaited after a failAfter commit, before the error reaches the Worker:
+//                   other requests can run in that window
 //   queries         counts the statements run, for D1's per-request query limit
 const returnsRows = sql => /^\s*SELECT\b|\bRETURNING\b/i.test(sql);
 
@@ -41,7 +43,10 @@ export function fakeD1(database, hooks = {}) {
         database.exec('ROLLBACK');
         throw failure;
       }
-      if (statements.some(({ sql }) => hooks.failAfter?.(sql))) throw lost();
+      if (statements.some(({ sql }) => hooks.failAfter?.(sql))) {
+        await hooks.lostReply?.();
+        throw lost();
+      }
       return results;
     },
   };
