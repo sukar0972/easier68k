@@ -13,6 +13,7 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   database.exec(readFileSync(new URL('../migrations/0002_binary_attachments.sql', import.meta.url), 'utf8'));
   database.exec(readFileSync(new URL('../migrations/0003_source_history.sql', import.meta.url), 'utf8'));
   database.exec(readFileSync(new URL('../migrations/0004_attachment_bytes.sql', import.meta.url), 'utf8'));
+  database.exec(readFileSync(new URL('../migrations/0005_attachment_size_known.sql', import.meta.url), 'utf8'));
   const objects = new Map();
   const BINARIES = {
     put: async (key, value) => objects.set(key, value),
@@ -100,7 +101,7 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
 test('cloud history keeps reviewed replacements and occasional checkpoints, per owner', async t => {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
-  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql'])
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql'])
     database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const DB = {
     prepare: sql => ({
@@ -153,7 +154,7 @@ test('cloud history keeps reviewed replacements and occasional checkpoints, per 
 test('each account stays within its source text and attachment budgets', async t => {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
-  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql'])
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql'])
     database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const DB = {
     prepare: sql => ({
@@ -219,7 +220,7 @@ test('each account stays within its source text and attachment budgets', async t
 function budgetStore(t) {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
-  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql'])
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql', '0005_attachment_size_known.sql'])
     database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const DB = {
     prepare: sql => ({
@@ -265,15 +266,73 @@ test('two saves at once from one account still stay within its budgets', async t
 
 test('attachments saved before size tracking are measured when the account is listed', async t => {
   const { database, objects, call } = budgetStore(t);
-  // A row as an earlier version of the Worker left it: attachments in storage, size unknown.
+  // Rows as an earlier version of the Worker left them: attachments in storage, size not
+  // yet measured (attachment_size_known 0 after migration 0005).
   objects.set('user_alice/legacy', JSON.stringify({ 'T.BIN': 'AAAA' }));
-  database.prepare(`INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes)
-    VALUES ('user_alice', 'OLD.X68', ' NOP', '00000000-0000-0000-0000-000000000001', 1, 'user_alice/legacy', NULL)`).run();
-  database.prepare(`INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes)
-    VALUES ('user_alice', 'GONE.X68', ' NOP', '00000000-0000-0000-0000-000000000002', 1, 'user_alice/missing', NULL)`).run();
+  database.prepare(`INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key)
+    VALUES ('user_alice', 'OLD.X68', ' NOP', '00000000-0000-0000-0000-000000000001', 1, 'user_alice/legacy')`).run();
+  database.prepare(`INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key)
+    VALUES ('user_alice', 'GONE.X68', ' NOP', '00000000-0000-0000-0000-000000000002', 1, 'user_alice/missing')`).run();
   const { usage } = await (await call('')).json();
   assert.equal(usage.attachments, 3, 'measured from storage');
   assert.equal(usage.attachmentsIncomplete, true, 'one set could not be read yet');
   assert.equal(database.prepare("SELECT attachment_bytes AS n FROM source_files WHERE name = 'OLD.X68'").get().n, 3, 'remembered');
   assert.equal(usage.history, 0);
+});
+
+test('attachment sizes are counted after any history of the 0004 migration', async t => {
+  const migration = file => readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
+  // 0004 as first committed (cb0d0fa) and as later edited in place (6b038d0); either may
+  // have been applied somewhere, so the forward migration must work after both.
+  const original0004 = 'ALTER TABLE source_files ADD COLUMN attachment_bytes INTEGER NOT NULL DEFAULT 0;';
+  const edited0004 = 'ALTER TABLE source_files ADD COLUMN attachment_bytes INTEGER;\nUPDATE source_files SET attachment_bytes = 0 WHERE attachment_key IS NULL;';
+  const legacy = (database, name, key, bytes) => database.prepare(
+    `INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key${bytes === undefined ? '' : ', attachment_bytes'})
+     VALUES ('user_alice', ?, ' NOP', ?, 1, ?${bytes === undefined ? '' : ', ?'})`
+  ).run(...[name, crypto.randomUUID(), key, ...(bytes === undefined ? [] : [bytes])]);
+  const histories = {
+    'rows from before 0004, then 0004 as first committed': db => {
+      legacy(db, 'OLD.X68', 'user_alice/old');
+      legacy(db, 'PLAIN.X68', null);
+      db.exec(original0004);
+    },
+    '0004 as first committed, then rows written with it': db => {
+      legacy(db, 'OLD.X68', 'user_alice/old');
+      db.exec(original0004);
+      legacy(db, 'NEWER.X68', 'user_alice/newer', 6);
+      legacy(db, 'PLAIN.X68', null, 0);
+    },
+    '0004 as edited in place': db => {
+      legacy(db, 'OLD.X68', 'user_alice/old');
+      legacy(db, 'PLAIN.X68', null);
+      db.exec(edited0004);
+    },
+  };
+  for (const [history, apply] of Object.entries(histories)) {
+    const database = new DatabaseSync(':memory:');
+    t.after(() => database.close());
+    for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql']) database.exec(migration(file));
+    apply(database);
+    database.exec(migration('0005_attachment_size_known.sql'));
+    const objects = new Map([
+      ['user_alice/old', JSON.stringify({ 'A.BIN': 'AAAA' })],                 // 3 bytes
+      ['user_alice/newer', JSON.stringify({ 'B.BIN': 'AAAAAAAA' })],           // 6 bytes
+    ]);
+    const DB = { prepare: sql => ({ bind: (...args) => ({
+      first: async () => database.prepare(sql).get(...args) ?? null,
+      all: async () => ({ results: database.prepare(sql).all(...args) }),
+      run: async () => ({ meta: database.prepare(sql).run(...args) }),
+    }) }) };
+    const env = { DB, BINARIES: { get: async k => objects.has(k) ? { json: async () => JSON.parse(objects.get(k)) } : null, put: async () => {}, delete: async () => {} }, CLERK_ISSUER: 'https://clerk.test' };
+    const call = (path, options) => handleFiles(new Request('https://easier68k.test/api/files' + path, options), env, async () => 'user_alice');
+    const expected = database.prepare("SELECT count(*) AS n FROM source_files WHERE name = 'NEWER.X68'").get().n ? 9 : 3;
+    const { usage } = await (await call('')).json();
+    assert.equal(usage.attachments, expected, history);
+    assert.equal(usage.attachmentsIncomplete, undefined, history);
+    // A plain save keeps the measured size; saving attachments replaces it.
+    const { version } = (await (await call('')).json()).files.find(f => f.name === 'OLD.X68');
+    const saved = await call('/OLD.X68', { method: 'PUT', body: ' MOVE', headers: { 'Content-Type': 'text/plain', 'If-Match': `"${version}"` } });
+    assert.equal(saved.status, 200, history);
+    assert.equal((await (await call('')).json()).usage.attachments, expected, history);
+  }
 });

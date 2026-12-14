@@ -41,8 +41,9 @@ let activeFile = project.files[saved.activeFile] !== undefined ? saved.activeFil
 let tab = 'editor', simView = 'source', buildOpen = true;
 // Sources edited since their last Save (shown with ●).
 const unsavedFiles = new Set();
-// A cloud autosave problem per source, shown again when that document is next opened.
-const cloudIssues = new Map(); // name -> { doc, message }
+// A cloud autosave problem per source, shown again when that document is next opened. The
+// message is built when shown, so what it says about this browser's copy is current.
+const cloudIssues = new Map(); // name -> { doc, result, error }
 // EASyBIN input not yet in bin.bytes: a hex byte being typed, or S-record text not loaded.
 let binPendingByte = false, binDraft = false;
 // What reloading would restore when nothing is stored yet, for the leave-page check.
@@ -113,7 +114,7 @@ function cloudAutosaveMessage(name,result,error){
     ? `Signed out: edits to ${name} are not saved to your account. Sign in and Save to resume cloud autosave.${note}`
     : `Cloud autosave is paused for ${name}. Save to compare with your account copy and resume.${note}`;
 }
-function showCloudIssue(name){const issue=cloudIssues.get(name);if(issue&&issue.doc===documentId(name))setStatus(issue.message);}
+function showCloudIssue(name){const issue=cloudIssues.get(name);if(issue?.doc!==documentId(name))return;const message=cloudAutosaveMessage(name,issue.result,issue.error);if(message)setStatus(message);}
 function readStore(){
   try {
     const value = JSON.parse(localStorage.getItem(storeKey) || localStorage.getItem(legacyStoreKey) || '{}');
@@ -421,7 +422,7 @@ function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile
     if (documentId(name) !== doc) return;
     const message = cloudAutosaveMessage(name, result, error);
     // Remembered so a failure reported after switching away shows on switching back.
-    if (result === 'saved') cloudIssues.delete(name); else if (message) cloudIssues.set(name, { doc, message });
+    if (result === 'saved') cloudIssues.delete(name); else if (message) cloudIssues.set(name, { doc, result, error });
     if (activeFile !== name || (result === 'saved' && !stillCurrent())) return;
     if (message) setStatus(message);
   });
@@ -460,7 +461,6 @@ async function saveCurrent(){
     if (!local) return;
     setStatus(getSessionId() ? `Saved ${name} in this browser (only .X68 and .ASM files are saved to your account)` : `Saved ${name} in this browser`);
   }
-  if (getSessionId() && documentId(name) === doc) cloudIssues.delete(name);
   if (activeFile === name && project.files[name] === content && documentId(name) === doc) {
     unsavedFiles.delete(name);
     $('.active-file i')?.remove();
@@ -914,6 +914,8 @@ function showHelp(topic='quick'){let body;if(topic==='instructions')body=`<p>The
 function newBinary(){if(!confirmDiscardBin())return;binOffset=0;binDraft=false;bin={bytes:new Uint8Array(),base:0,entry:0,format:'S1',sourceName:'',text:'',split:1,dirty:false};tab='easybin';render();}
 async function loadBinFiles(e){if(!confirmDiscardBin()){e.target.value='';return;}binDraft=false;for(const f of e.target.files){const ext=f.name.split('.').pop().toLowerCase();if(ext==='bin'){binOffset=0;bin.outputLength=undefined;bin.bytes=new Uint8Array(await f.arrayBuffer());bin.base=parseAddr($('#bin-base')?.value||'0');bin.entry=bin.base;bin.sourceName=f.name;bin.text='';bin.dirty=false;}else{const text=await f.text(),parsed=parseSRecord(text);if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}const bytes=denseBytes(parsed.bytes);binOffset=0;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.sourceName=f.name;bin.text=text;bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';bin.dirty=false;}}tab='easybin';render();e.target.value='';}
 function loadSrecText(){const input=$('#bin-srecord');if(!input.value.trim()){showToast('Paste S-record lines into the text area first.');input.focus();return;}if(!confirmDiscardBin())return;const parsed=parseSRecord(input.value);if(parsed.errors.length){showToast(`Line ${parsed.errors[0].line}: ${parsed.errors[0].message}`);return;}let bytes;try{bytes=denseBytes(parsed.bytes);}catch(error){showToast(error.message);return;}binOffset=0;bin.dirty=false;binDraft=false;bin.outputLength=undefined;bin.bytes=bytes;bin.base=parsed.startAddress;bin.entry=parsed.entryPoint;bin.text=input.value;bin.sourceName='Pasted S-record';bin.format=Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1';render();}
+// True when the export range covers every byte, so the export keeps all edits.
+function exportCoversAll(){const base=parseAddr($('#bin-base')?.value??bin.base),end=parseAddr($('#bin-end')?.value??(bin.base+bin.bytes.length-1));return base<=bin.base&&end>=bin.base+bin.bytes.length-1;}
 function binaryOutput(){
   const base=parseAddr($('#bin-base')?.value??bin.base);
   const end=parseAddr($('#bin-end')?.value??(bin.base+bin.bytes.length-1));
@@ -925,17 +927,17 @@ function saveSrec(){
     const base=parseAddr($('#bin-base')?.value??bin.base),entry=parseAddr($('#bin-entry')?.value??bin.entry);
     const text=toSRecord(binaryOutput(),base,entry,bin.format);bin.text=text;$('#bin-srecord').value=text;binDraft=false;
     const ext=({S1:'s68',S2:'s28',S3:'s37'})[bin.format];
-    download(`${basename(bin.sourceName||'output')}.${ext}`,text,'text/plain');bin.dirty=false;showToast('S-record saved.');
+    download(`${basename(bin.sourceName||'output')}.${ext}`,text,'text/plain');if(exportCoversAll())bin.dirty=false;showToast('S-record saved.');
   } catch(err){showToast(err.message||String(err));}
 }
 function basename(name){return name.replace(/\.[^.]+$/,'').replace(/[^\w.-]+/g,'_');}
 function exportBin(){
   if(!bin.bytes.length){showToast('No bytes to export.');return;}
-  try{download(`${basename(bin.sourceName||'output')}.bin`,binaryOutput());bin.dirty=false;}catch(err){showToast(err.message);}
+  try{download(`${basename(bin.sourceName||'output')}.bin`,binaryOutput());if(exportCoversAll())bin.dirty=false;}catch(err){showToast(err.message);}
 }
 function exportSplit(){
   if(!bin.bytes.length){showToast('No bytes to export.');return;}
-  try{splitBinary(binaryOutput(),bin.split).forEach((part,i)=>download(`${basename(bin.sourceName||'output')}${bin.split>1?`_${i}`:''}.bin`,part));bin.dirty=false;}catch(err){showToast(err.message);}
+  try{splitBinary(binaryOutput(),bin.split).forEach((part,i)=>download(`${basename(bin.sourceName||'output')}${bin.split>1?`_${i}`:''}.bin`,part));if(exportCoversAll())bin.dirty=false;}catch(err){showToast(err.message);}
 }
 
 function copyBin(){const text=Array.from({length:Math.ceil(bin.bytes.length/16)},(_,r)=>`${hex(bin.base+r*16,6)}  ${[...bin.bytes.slice(r*16,r*16+16)].map(x=>hex(x,2)).join(' ')}`).join('\n');return copyText(text,'Binary dump copied.');}
@@ -983,6 +985,8 @@ const printSource=document.createElement('pre');printSource.id='print-source';do
 window.addEventListener('beforeprint',()=>{printSource.textContent=project.files[activeFile]??'';});
 window.matchMedia('(max-width:760px)').addEventListener('change',event=>{if(event.matches&&prefs.sidebarVisible){prefs.sidebarVisible=false;persist();render();}});
 setCloudLinkListener((name, doc, linked) => {
+  // Linked means this document now matches the account copy: any earlier failure is over.
+  if (linked && documentId(name) === doc) cloudIssues.delete(name);
   if (linked ? documentId(name) !== doc : !cloudFiles.has(name)) return;
   linked ? cloudFiles.add(name) : cloudFiles.delete(name);
   persist();
@@ -1001,7 +1005,7 @@ initializeAccountControls(() => {
     <label class="d-block mt-2"><input type="checkbox" data-cloud-binaries ${binaryCount ? '' : 'disabled'}>
       ${binaryCount ? `Replace cloud attachments with this project's ${binaryCount} .BIN file(s)` : 'Attach .BIN files (this project has none; existing cloud attachments are kept)'}
     </label>
-    <small class="text-body-secondary">Up to 1 MiB per file, 5 MiB per source and 20 MiB per account. Reopening this source restores its attachments. Cloud autosave writes at most every 30 seconds; Save writes at once.</small>
+    <small class="text-body-secondary">Up to 1 MiB per file, 5 MiB per source and 20 MiB per account. Reopening this source restores its attachments. Cloud autosave writes each file at most every 30 seconds from this tab, except that switching files or leaving the tab writes pending edits at once; Save always writes at once.</small>
     <p class="small text-body-secondary mt-2 mb-0" data-cloud-usage></p>
     <p class="mt-2" role="status">Loading cloud files…</p>
     <ul class="list-unstyled mb-0"></ul>

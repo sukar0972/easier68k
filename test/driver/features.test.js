@@ -1356,6 +1356,84 @@ test('EASyBIN warns about typed bytes and S-record text, but not after an export
   assert.equal(await leavePrompts(), 2, 'no warning after a successful export');
 });
 
+async function conflictWhileAway() {
+  await savedToCloud('\n* saved');
+  await d('dialog', 'accept', 'OTHER.X68');
+  await d('click', 'File > New source');
+  assert.equal(await otherDevice('HELLO.X68', '* changed on another computer'), 200);
+  await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
+  await typeAtEnd('\n* edit');
+  await d('click', 'css=.tree-file[data-file="OTHER.X68"]');
+  assert.equal(await waitForCloud('({ conflicts }) => conflicts > 0'), true);
+  await pause(200);
+}
+
+test('A failed autosave shown later describes what this browser keeps now', async () => {
+  await d('reset');
+  await conflictWhileAway(); // this browser kept the edit when the autosave failed
+  await d('tab', 'new');
+  await d('click', 'css=#source-editor');
+  await d('type', '*'); // since then, another tab took over the stored project
+  await d('tab', '0');
+  await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
+  const status = (await state()).status;
+  assert.match(status, /^Cloud autosave paused: your account copy of HELLO\.X68 changed elsewhere\./);
+  assert.doesNotMatch(status, /saved in this browser/);
+  assert.match(status, /Not saved: this project changed in another tab/);
+});
+
+test('Saving from Cloud files clears an earlier autosave failure for that file', async () => {
+  await d('reset');
+  await conflictWhileAway();
+  await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
+  await d('wait', '#status-text', 'Cloud autosave paused');
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] li', 'HELLO.X68');
+  await d('click', 'Save HELLO.X68 to account');
+  await d('wait', 'dialog[data-cloud-review]', 'changed after this tab last saved it');
+  await d('click', 'Replace account copy');
+  await panelStatus('Saved HELLO.X68 to your account.');
+  await d('click', 'Close dialog');
+  await d('click', 'css=.tree-file[data-file="OTHER.X68"]');
+  await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
+  assert.doesNotMatch((await state()).status, /Cloud autosave paused/);
+});
+
+test('Switching files writes an autosave already waiting behind a Save at once', async () => {
+  await d('reset');
+  await savedToCloud('\n* saved');
+  await d('dialog', 'accept', 'OTHER.X68');
+  await d('click', 'File > New source');
+  await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
+  await pause(2100);
+  await holdNextCloudPut();
+  await saveSource();
+  await waitForHeldPut();
+  await typeAtEnd('\n* waiting behind the Save');
+  const edited = await d('read', 'editor');
+  await pause(1000); // its autosave is now queued behind the held Save
+  await d('click', 'css=.tree-file[data-file="OTHER.X68"]');
+  await releaseCloudPut();
+  assert.equal(await cloudTextWithin(edited, 1000), true, 'written right after the Save, not after the interval');
+});
+
+test('A partial EASyBIN export keeps the leave warning for the rest of the bytes', async () => {
+  await d('reset');
+  const leavePrompts = async () => (await d('read', 'dialogs')).filter(dialog => dialog.type === 'beforeunload').length;
+  await d('press', 'F9');
+  await d('click', 'S-record');
+  const [srec] = await d('read', 'text', '#build-artifact');
+  await d('click', 'EASyBIN');
+  await d('fill', 'css=#bin-srecord', srec);
+  await d('click', 'Load S-record');
+  await d('fill', 'css=.bin-byte[data-offset="0"]', '41');
+  await d('press', 'Tab');
+  await d('fill', 'css=#bin-end', '1003'); // only the first 4 bytes
+  await download(() => d('click', 'Export binary'));
+  await d('reload');
+  assert.equal(await leavePrompts(), 1, 'a partial export still warns');
+});
+
 test('Leaving the page warns only when this browser has not kept the edits', async () => {
   await d('reset');
   const leavePrompts = async () => (await d('read', 'dialogs')).filter(dialog => dialog.type === 'beforeunload').length;

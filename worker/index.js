@@ -198,8 +198,8 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
   }
   const result = create
     ? await db.prepare(`
-        INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes)
-        SELECT ?, ?, ?, ?, ?, ?, ?
+        INSERT INTO source_files (owner_id, name, content, version, updated_at, attachment_key, attachment_bytes, attachment_size_known)
+        SELECT ?, ?, ?, ?, ?, ?, ?, 1
         WHERE (SELECT count(*) FROM source_files WHERE owner_id = ?) < ? AND ${WITHIN_BUDGETS}
         ON CONFLICT(owner_id, name) DO NOTHING
       `).bind(owner, name, content, next, updatedAt, attachmentKey, attachmentBytes, owner, MAX_FILES,
@@ -207,9 +207,10 @@ export async function handleFiles(request, env, authenticate = sessionOwner) {
     : await db.prepare(`
         UPDATE source_files SET content = ?, version = ?, updated_at = ?,
           attachment_key = CASE WHEN ? THEN ? ELSE attachment_key END,
-          attachment_bytes = CASE WHEN ? THEN ? ELSE attachment_bytes END
+          attachment_bytes = CASE WHEN ? THEN ? ELSE attachment_bytes END,
+          attachment_size_known = CASE WHEN ? THEN 1 ELSE attachment_size_known END
         WHERE owner_id = ? AND name = ? AND version = ? AND ${WITHIN_BUDGETS}
-      `).bind(content, next, updatedAt, Number(bundled), attachmentKey, Number(bundled), attachmentBytes, owner, name, version,
+      `).bind(content, next, updatedAt, Number(bundled), attachmentKey, Number(bundled), attachmentBytes, Number(bundled), owner, name, version,
         ...budgetArgs(owner, name, sourceBytes, bundled, attachmentBytes)).run();
 
   if (!result.meta.changes) {
@@ -267,12 +268,13 @@ async function budgetError(db, owner, name, sourceBytes, attachmentBytes) {
 }
 
 /**
- * Measures attachments saved before their size was tracked (attachment_bytes NULL) and
- * records the size. Resolves the number that could not be read, which stay uncounted.
+ * Measures attachments saved before their size was tracked (attachment_size_known 0,
+ * migration 0005) and records the size. Resolves the number that could not be read,
+ * which stay uncounted.
  */
 async function measureAttachments(db, env, owner) {
   const { results } = await db.prepare(
-    'SELECT name, attachment_key AS key FROM source_files WHERE owner_id = ? AND attachment_bytes IS NULL AND attachment_key IS NOT NULL'
+    'SELECT name, attachment_key AS key FROM source_files WHERE owner_id = ? AND attachment_size_known = 0 AND attachment_key IS NOT NULL'
   ).bind(owner).all();
   let unmeasured = 0;
   for (const { name, key } of results) {
@@ -280,7 +282,7 @@ async function measureAttachments(db, env, owner) {
       const stored = await env.BINARIES?.get(key);
       if (!stored) { unmeasured++; continue; }
       const bytes = cloudBinariesBytes(await stored.json());
-      await db.prepare('UPDATE source_files SET attachment_bytes = ? WHERE owner_id = ? AND name = ? AND attachment_key = ? AND attachment_bytes IS NULL')
+      await db.prepare('UPDATE source_files SET attachment_bytes = ?, attachment_size_known = 1 WHERE owner_id = ? AND name = ? AND attachment_key = ? AND attachment_size_known = 0')
         .bind(bytes, owner, name, key).run();
     } catch {
       unmeasured++;

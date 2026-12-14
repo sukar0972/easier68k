@@ -75,10 +75,13 @@ export function saveCloudSource(source, files, session = getSessionId()) {
 const AUTOSAVE_PAUSE_MS = 900;
 export const AUTOSAVE_INTERVAL_MS = Number(import.meta.env?.VITE_CLOUD_AUTOSAVE_INTERVAL_MS) || 30_000;
 const autosaveTimers = new Map(); // name -> { timer, run }
+// Autosaves already queued behind other cloud work; a flush marks them to skip the interval.
+const queuedAutosaves = new Set(); // { flush }
 const lastCloudWrite = new Map(); // name -> time of this tab's last write
 
 /** Writes every pending cloud autosave now instead of waiting for its interval. */
 export function flushCloudAutosaves() {
+  for (const queued of queuedAutosaves) queued.flush = true;
   for (const { timer, run } of [...autosaveTimers.values()]) {
     clearTimeout(timer);
     run(true);
@@ -104,12 +107,15 @@ export function scheduleCloudAutosave(name, doc, readSource, report) {
   const run = async (flush = false) => {
     if (autosaveTimers.get(name)?.run !== run) return;
     autosaveTimers.delete(name);
+    const queued = { flush };
+    queuedAutosaves.add(queued);
     try {
       const result = await queueCloudOperation(() => {
+        queuedAutosaves.delete(queued);
         const content = readSource();
         if (content === undefined || session !== getSessionId()) return 'skipped';
         const wait = (lastCloudWrite.get(name) ?? -Infinity) + AUTOSAVE_INTERVAL_MS - Date.now();
-        if (!flush && wait > 0) return { wait };
+        if (!queued.flush && wait > 0) return { wait };
         return writeCloudSource({ name, content, doc }, undefined, session, true);
       });
       if (result?.wait) {
@@ -120,6 +126,8 @@ export function scheduleCloudAutosave(name, doc, readSource, report) {
       if (result !== 'skipped') report(result === true ? 'saved' : result);
     } catch (error) {
       report(error.status === 409 ? 'conflict' : 'failed', error);
+    } finally {
+      queuedAutosaves.delete(queued);
     }
   };
   const wait = Math.max(AUTOSAVE_PAUSE_MS, (lastCloudWrite.get(name) ?? -Infinity) + AUTOSAVE_INTERVAL_MS - Date.now());
