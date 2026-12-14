@@ -225,8 +225,10 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 
 ### Cloud files
 - **Where:** "Cloud files" button → dialog: Save `NAME` to account, include .BIN attachments, search, per-file Open / Delete.
-- **Try:** Open a cloud file, edit it, Save or wait for autosave, then reopen it from Cloud files. Run `npm run test:features` for the Cloud files workflow and the queued Save and Cloud Open regressions.
-- **Works:** status "Saved NAME to your account"; later edits autosave to the cloud; Open asks before replacing a local file and shows the saved source after a reload; a write from another device stops autosave ("Cloud copy changed…") and Save asks before replacing it; attachments are stored when ticked; each user sees only their files; search filters; Delete asks, then removes the row.
+- **Try:** Open a cloud file, edit it, Save or wait for autosave, then reopen it from Cloud files. Run `npm run test:features` for the Cloud files workflow, the queued Save and Cloud Open regressions, and the everyday saving workflows (imported project, Close file, reload, newer account copy, sign-out, leaving the page).
+- **Works:** status "Saved NAME to your account"; later edits autosave to the cloud; Open asks before replacing a local file and shows the saved source after a reload; attachments are stored when ticked; each user sees only their files; search filters; Delete asks, then removes the row.
+- **Cloud autosave link:** autosave writes only the local document that was saved to or opened from the account in this sign-in session. Importing a project, opening a disk file with the same name, Close file or New source starts a new document that is not linked, so its edits never autosave over the account copy. After a reload, sign-out, or a write from another device ("Cloud autosave paused…"), the status says autosave is paused. Save then compares: if the account copy matches, it relinks without asking; if it differs, it says so (and whether it changed after this tab saved it), and Cancel keeps the account copy.
+- **Leaving the page:** with local autosave off, or blocked by another tab, the browser asks before leaving if reloading would lose edits.
 - **Bombadil:** ✅ `cloudSaveStoresEditor`, `cloudOpenShowsCloudCopy`, `cloudBurstKeepsLastEdit` (edits racing Save and autosave), `noCloudConflicts`, `cloudSurvivesReload` · ◐ search, delete, attachments
 
 ## EASyBIN

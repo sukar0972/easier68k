@@ -21,18 +21,36 @@ async function request(path = '', options = {}, session = getSessionId()) {
 const pathFor = name => '/' + encodeURIComponent(name);
 const match = version => ({ 'If-Match': `"${version}"` });
 
-let revisionSession;
-const revisions = new Map();
+// A cloud link lets one local document write one account file. It records the opaque
+// document token from main.js (replaced whenever that file's contents are replaced from
+// outside the editor) and belongs to the sign-in session that made it, so a different
+// document, project or account can never autosave over the file.
+let linkSession;
+const links = new Map(); // name -> { doc, version }
 const writtenRevisions = new Map();
+const conflicted = new Set(); // links dropped because the account copy changed elsewhere
+let linkListener = () => {};
 
-function sourceRevisions() {
+function sessionLinks() {
   const session = getSessionId();
-  if (session !== revisionSession) {
-    revisions.clear();
+  if (session !== linkSession) {
+    links.clear();
     writtenRevisions.clear();
-    revisionSession = session;
+    conflicted.clear();
+    linkSession = session;
   }
-  return revisions;
+  return links;
+}
+
+/** Called with (name, doc, true) when a document is linked and (name, undefined, false) when its cloud copy is deleted. */
+export function setCloudLinkListener(listener) {
+  linkListener = listener;
+}
+
+function setLink(name, doc, version) {
+  sessionLinks().set(name, { doc, version });
+  conflicted.delete(name);
+  linkListener(name, doc, true);
 }
 
 let pendingCloudOperation = Promise.resolve();
@@ -43,48 +61,43 @@ function queueCloudOperation(operation) {
   return write;
 }
 
+/** Saves `source` ({ name, content, doc, binaries? }); resolves false if the person keeps the account copy. */
 export function saveCloudSource(source, files, session = getSessionId()) {
   return queueCloudOperation(() => writeCloudSource(source, files, session, false));
 }
 
 const autosaveTimers = new Map();
 
-export function scheduleCloudAutosave(name, readSource, report) {
+/**
+ * Autosaves document `doc` as `name` once edits pause. `report(result, error)` gets
+ * 'saved', 'unlinked' (no link for this document, so nothing was written), 'conflict',
+ * 'failed' or 'signed-out'.
+ */
+export function scheduleCloudAutosave(name, doc, readSource, report) {
   clearTimeout(autosaveTimers.get(name));
+  autosaveTimers.delete(name);
   const session = getSessionId();
-  // The queued write checks for a revision after any first save still in flight.
-  if (!session) return;
+  if (!session) {
+    report('signed-out');
+    return;
+  }
+  // The queued write checks for a link after any first save still in flight.
   autosaveTimers.set(name, setTimeout(async () => {
     autosaveTimers.delete(name);
     try {
-      const saved = await queueCloudOperation(() => {
+      const result = await queueCloudOperation(() => {
         const content = readSource();
-        if (content === undefined || session !== getSessionId()) return false;
-        return writeCloudSource({ name, content }, undefined, session, true);
+        if (content === undefined || session !== getSessionId()) return 'skipped';
+        return writeCloudSource({ name, content, doc }, undefined, session, true);
       });
-      if (saved) report('Saved to your account');
+      if (result !== 'skipped') report(result === true ? 'saved' : result);
     } catch (error) {
-      report(error.status === 409
-        ? 'Cloud copy changed. Your edit is local. Use Save to review replacing it.'
-        : `Cloud autosave failed: ${error.message}`);
+      report(error.status === 409 ? 'conflict' : 'failed', error);
     }
   }, 900));
 }
 
-async function writeCloudSource({ name, content, binaries }, files, session, automatic) {
-  if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
-  if (binaries !== undefined) {
-    const invalid = validateCloudBinaries(binaries);
-    if (invalid) throw new Error(invalid.error);
-  }
-  const known = sourceRevisions();
-  let version = known.get(name);
-  if (!version && automatic) return false;
-  if (!version) {
-    const existing = (files ?? (await request('', {}, session)).files).find(file => file.name === name);
-    if (existing && !confirm(`Replace the cloud copy of ${name} with this file?`)) return false;
-    version = existing?.version;
-  }
+async function putCloudSource({ name, content, binaries, doc }, version, session) {
   if (session !== getSessionId()) throw new Error('Your sign-in changed. Try saving again.');
   try {
     const saved = await request(pathFor(name), {
@@ -93,16 +106,74 @@ async function writeCloudSource({ name, content, binaries }, files, session, aut
       headers: { 'Content-Type': binaries === undefined ? 'text/plain; charset=utf-8' : 'application/json', ...(version ? match(version) : { 'If-None-Match': '*' }) },
     }, session);
     if (session === getSessionId()) {
-      known.set(name, saved.version);
+      setLink(name, doc, saved.version);
       writtenRevisions.set(name, saved.version);
     }
-    return true;
   } catch (error) {
     if (session === getSessionId() && error.status === 409) {
-      known.delete(name);
+      // Autosave pauses until a Save reviews the newer account copy.
+      if (links.get(name)?.doc === doc) conflicted.add(name);
+      links.delete(name);
       writtenRevisions.delete(name);
     }
     throw error;
+  }
+}
+
+/**
+ * Before replacing an account copy this document is not linked to, show how it differs.
+ * Resolves { version } to write over (null to create), { adopt } when the account copy
+ * already matches, or false when the person keeps the account copy (the safe default).
+ */
+async function reviewCloudCopy({ name, content, binaries }, files, session, changed) {
+  const listed = (files ?? (await request('', {}, session)).files).find(file => file.name === name);
+  if (!listed) return { version: null };
+  const cloud = await request(pathFor(name), {}, session);
+  if (cloud.content === content) return binaries === undefined ? { adopt: cloud.version } : { version: cloud.version };
+  const when = new Date(listed.updatedAt).toLocaleString();
+  const lines = (cloud.content.match(/\n/g)?.length ?? 0) + 1;
+  const heading = changed
+    ? `Your account copy of ${name} changed after this tab last saved it (for example in another tab or on another computer).`
+    : `Your account already has a different ${name} (${lines} line${lines === 1 ? '' : 's'}, last saved ${when}).`;
+  return confirm(`${heading}\n\nOK replaces the account copy with the text in this editor.\nCancel keeps the account copy unchanged; your edits stay in this browser.`)
+    ? { version: cloud.version } : false;
+}
+
+async function writeCloudSource(source, files, session, automatic) {
+  const { name, binaries, doc } = source;
+  if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
+  if (binaries !== undefined) {
+    const invalid = validateCloudBinaries(binaries);
+    if (invalid) throw new Error(invalid.error);
+  }
+  const link = sessionLinks().get(name);
+  const linked = doc !== undefined && link?.doc === doc;
+  if (automatic) {
+    if (!linked) return 'unlinked';
+    await putCloudSource(source, link.version, session);
+    return true;
+  }
+  let version = linked ? link.version : undefined;
+  for (let attempt = 0; ; attempt++) {
+    if (version === undefined) {
+      const review = await reviewCloudCopy(source, attempt ? undefined : files, session, attempt > 0 || conflicted.has(name));
+      if (!review) return false;
+      if (review.adopt) {
+        if (session !== getSessionId()) throw new Error('Your sign-in changed. Try saving again.');
+        setLink(name, doc, review.adopt);
+        if (writtenRevisions.get(name) !== review.adopt) writtenRevisions.delete(name);
+        return true;
+      }
+      version = review.version;
+    }
+    try {
+      await putCloudSource(source, version, session);
+      return true;
+    } catch (error) {
+      // Someone else changed the account copy: review it again before replacing it.
+      if (error.status !== 409 || attempt) throw error;
+      version = undefined;
+    }
   }
 }
 
@@ -149,15 +220,17 @@ export function openCloudFiles(dialog, activeSource, openSource) {
       updated.className = 'small text-body-secondary';
       row.append(label, updated, action('Open', () => queueCloudOperation(async () => {
         const source = await request(pathFor(file.name), {}, session);
-        if (session === getSessionId() && dialog.open && status.isConnected && openSource(source)) {
-          sourceRevisions().set(source.name, source.version);
+        if (session !== getSessionId() || !dialog.open || !status.isConnected) return;
+        const doc = openSource(source);
+        if (doc !== false && doc !== undefined) {
+          setLink(source.name, doc, source.version);
           if (writtenRevisions.get(source.name) !== source.version) writtenRevisions.delete(source.name);
         }
       })), action('Delete', async () => {
         if (!confirm(`Delete the cloud copy of ${file.name}?`)) return;
         await queueCloudOperation(async () => {
           if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
-          const known = sourceRevisions();
+          const known = sessionLinks();
           const ours = writtenRevisions.get(file.name);
           try {
             await request(pathFor(file.name), { method: 'DELETE', headers: match(file.version) }, session);
@@ -169,6 +242,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
           if (session === getSessionId()) {
             known.delete(file.name);
             writtenRevisions.delete(file.name);
+            linkListener(file.name, undefined, false);
           }
         });
         await refresh();

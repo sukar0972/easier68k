@@ -14,7 +14,7 @@ import upIcon from 'heroicons/24/outline/arrow-up.svg?raw';
 import downIcon from 'heroicons/24/outline/arrow-down.svg?raw';
 import './style.css';
 import { attachAccountControls, getSessionId, initializeAccountControls } from './account.js';
-import { openCloudFiles, saveCloudSource, scheduleCloudAutosave } from './cloud-files.js';
+import { openCloudFiles, saveCloudSource, scheduleCloudAutosave, setCloudLinkListener } from './cloud-files.js';
 import { Machine, Status, diagnosticsHtml, escapeHtml, hex } from './machine.js';
 import { parseSRecord, toSRecord, splitBinary, outputBytes, denseSRecordBytes as denseBytes } from './binutils.js';
 import { Keyboard } from './keyboard.js';
@@ -38,7 +38,17 @@ const project = {
 };
 if (!Object.keys(project.files).length) project.files['HELLO.X68'] = DEMO;
 let activeFile = project.files[saved.activeFile] !== undefined ? saved.activeFile : Object.keys(project.files)[0];
-let tab = 'editor', simView = 'source', buildOpen = true, dirty = false;
+let tab = 'editor', simView = 'source', buildOpen = true;
+// Sources edited since their last Save (shown with ●).
+const unsavedFiles = new Set();
+// What reloading would restore when nothing is stored yet, for the leave-page check.
+const initialSnapshot = storedProject ? null : projectSnapshot();
+// Each source has a document token. Replacing its contents from outside the editor issues
+// a new token, so a cloud link made for the old document cannot autosave the new one.
+let documentCounter = 0, documentIds = new Map();
+// Sources that were linked to an account file. Only a hint for saying cloud autosave is
+// paused (after a reload, sign-out or conflict); it never authorizes a cloud write.
+const cloudFiles = new Set((Array.isArray(saved.cloudFiles) ? saved.cloudFiles : []).filter(name => typeof name === 'string' && Object.hasOwn(project.files, name)));
 let machine = new Machine(), assembled = false, diagnostics = [], simulationDiagnostics = [], binaryAssembly = null, breakpoints = new Set((Array.isArray(saved.breakpoints) ? saved.breakpoints : []).filter(key => {
   const bp = parseBreakpoint(key);
   return !!bp && Object.hasOwn(project.files, bp.file) && bp.line < project.files[bp.file].split('\n').length;
@@ -75,6 +85,11 @@ const parseAddr = s => {
   const number = parseInt(digits, decimal ? 10 : 16);
   return Number.isFinite(number) ? number >>> 0 : 0;
 };
+function documentId(name){if(!documentIds.has(name))documentIds.set(name,++documentCounter);return documentIds.get(name);}
+function replaceDocument(name){documentIds.set(name,++documentCounter);cloudFiles.delete(name);unsavedFiles.delete(name);}
+function resetDocuments(){documentIds=new Map();cloudFiles.clear();unsavedFiles.clear();}
+function projectSnapshot(source=project){return JSON.stringify([source?.name,source?.files,source?.binaries??{}]);}
+function hasUnsavedLocalWork(){const stored=readStore().project;return projectSnapshot(project)!==(stored?projectSnapshot(stored):initialSnapshot);}
 function readStore(){
   try {
     const value = JSON.parse(localStorage.getItem(storeKey) || localStorage.getItem(legacyStoreKey) || '{}');
@@ -85,14 +100,16 @@ function persist(forceSave=false){
   try {
     const stored = readStore();
     if ((prefs.autosave || forceSave) && stored.rev !== storeRevision) storeConflict = true;
-    if ((!prefs.autosave && !forceSave) || storeConflict) { localStorage.setItem(storeKey, JSON.stringify({ ...stored, prefs })); if (storeConflict) showConflict(); return false; }
+    if ((!prefs.autosave && !forceSave) || storeConflict) { localStorage.setItem(storeKey, JSON.stringify({ ...stored, prefs, cloudFiles: [...cloudFiles] })); if (storeConflict) showConflict(); return false; }
     const rev = `${Date.now()}-${Math.random()}`;
-    localStorage.setItem(storeKey, JSON.stringify({ project, activeFile, breakpoints: [...breakpoints], prefs, rev }));
+    localStorage.setItem(storeKey, JSON.stringify({ project, activeFile, breakpoints: [...breakpoints], prefs, cloudFiles: [...cloudFiles], rev }));
     storeRevision = rev;
     return true;
   } catch { setStatus('Browser storage is full or unavailable. Export the project to save your changes.'); return false; }
 }
 function showConflict(){setStatus(conflictMessage);const label=document.querySelector('.autosave');if(label)label.textContent='Not saved';}
+// Warn before leaving only when reloading would not bring back this project as it is now.
+window.addEventListener('beforeunload',event=>{if(hasUnsavedLocalWork()){event.preventDefault();event.returnValue='';}});
 window.addEventListener('storage',event=>{if(event.key===storeKey&&prefs.autosave&&readStore().rev!==storeRevision){storeConflict=true;showConflict();}});
 function setStatus(message){const el=document.querySelector('#status-text');if(el)el.textContent=message;}
 function download(name, data, type='application/octet-stream'){const blob=data instanceof Blob?data:new Blob([data],{type});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
@@ -110,7 +127,7 @@ function fileCategory(category) {
       const selected = isSource && activeFile === name;
       return `<div class="tree-row">
         <button type="button" class="tree-file ${isSource ? (selected ? 'active' : '') : 'data-file'}" ${isSource ? 'data-file' : 'data-bin'}="${safeName}">
-          <span class="fileglyph ${isSource ? '' : 'data'}">${isSource ? 'X' : 'B'}</span><span>${safeName}</span>${selected && dirty ? '<i>●</i>' : ''}
+          <span class="fileglyph ${isSource ? '' : 'data'}">${isSource ? 'X' : 'B'}</span><span>${safeName}</span>${isSource && unsavedFiles.has(name) ? '<i>●</i>' : ''}
         </button>
         <button type="button" class="tree-download" data-download-file="${safeName}" data-category="${category}" aria-label="Download ${safeName}" title="Download ${safeName}">${icon(downloadIcon)}</button>
       </div>`;
@@ -150,7 +167,7 @@ function renderApp(){
     <div class="file-tree">${fileCategory('source')}${fileCategory('data')}</div>
     <div class="explorer-foot"><button data-command="Quick reference">⌘ &nbsp; Keyboard shortcuts</button></div>
   </aside>
-  <main class="main-area col-9"><div class="worktabs"><ul class="mode-tabs nav nav-tabs"><li class="nav-item ${tab==='editor'?'active':''}"><a href="#" data-tab="editor" class="nav-link ${tab==='editor'?'active':''}">Editor</a></li><li class="nav-item ${tab==='simulator'?'active':''}"><a href="#" data-tab="simulator" class="nav-link ${tab==='simulator'?'active':''}">Simulator</a></li><li class="nav-item ${tab==='easybin'?'active':''}"><a href="#" data-tab="easybin" class="nav-link ${tab==='easybin'?'active':''}">EASyBIN</a></li></ul><div class="active-file">${tab==='easybin'?'<span class="fileglyph data">B</span> Binary / S-record utility':`<span class="fileglyph">X</span> ${escapeHtml(activeFile)}`}${dirty?' <i>●</i>':''}</div><div class="tab-actions"><button class="btn" data-command="Save" title="Save (Ctrl+S)">Save</button><button data-command="Assemble" title="Assemble (F9)" class="btn btn-success assemble-btn">Assemble <kbd>F9</kbd></button></div></div>
+  <main class="main-area col-9"><div class="worktabs"><ul class="mode-tabs nav nav-tabs"><li class="nav-item ${tab==='editor'?'active':''}"><a href="#" data-tab="editor" class="nav-link ${tab==='editor'?'active':''}">Editor</a></li><li class="nav-item ${tab==='simulator'?'active':''}"><a href="#" data-tab="simulator" class="nav-link ${tab==='simulator'?'active':''}">Simulator</a></li><li class="nav-item ${tab==='easybin'?'active':''}"><a href="#" data-tab="easybin" class="nav-link ${tab==='easybin'?'active':''}">EASyBIN</a></li></ul><div class="active-file">${tab==='easybin'?'<span class="fileglyph data">B</span> Binary / S-record utility':`<span class="fileglyph">X</span> ${escapeHtml(activeFile)}`}${unsavedFiles.has(activeFile)?' <i>●</i>':''}</div><div class="tab-actions"><button class="btn" data-command="Save" title="Save (Ctrl+S)">Save</button><button data-command="Assemble" title="Assemble (F9)" class="btn btn-success assemble-btn">Assemble <kbd>F9</kbd></button></div></div>
   <section class="view editor-view ${tab==='editor'?'visible':''}">${editorMarkup()}</section>
   <section class="view simulator-view ${tab==='simulator'?'visible':''}">${simulatorMarkup()}</section>
   <section class="view easybin-view ${tab==='easybin'?'visible':''}">${easybinMarkup()}</section>
@@ -313,7 +330,7 @@ function onClick(e){
   const bp=e.target.closest('[data-breakline]');if(bp){const fileName=bp.dataset.file||activeFile;toggleBreakpoint(fileName,Number(bp.dataset.breakline));bp.classList.toggle('set');return;}
   const file=e.target.closest('[data-file]');if(file&&!file.hasAttribute('data-breakline')){
     if(project.files[file.dataset.file]===undefined)return;
-    activeFile=file.dataset.file;dirty=false;
+    activeFile=file.dataset.file;
     const line=Number(file.dataset.line);
     if(Number.isInteger(line)){editorCursorFile=activeFile;editorCursorOffset=(project.files[activeFile].split('\n').slice(0,line).join('\n').length+(line?1:0));if(file.classList.contains('diagnostic'))tab='editor';}
     persist();renderApp();return;
@@ -348,7 +365,7 @@ function parseBreakpoint(key){
 }
 function clearFileBreakpoints(file){for(const key of [...breakpoints])if(parseBreakpoint(key)?.file===file)breakpoints.delete(key);}
 // Replacing a file's text wholesale makes its old line breakpoints meaningless.
-function replaceSource(name,content){if(project.files[name]!==content)clearFileBreakpoints(name);project.files[name]=content;}
+function replaceSource(name,content){if(project.files[name]!==content)clearFileBreakpoints(name);project.files[name]=content;replaceDocument(name);}
 function moveBreakpoints(file,before,after){
   const old=before.split('\n'),now=after.split('\n');
   let head=0,tail=0;
@@ -367,13 +384,19 @@ function moveBreakpoints(file,before,after){
   for(const line of moved)if(line>=0&&line<now.length)breakpoints.add(`${file}:${line}`);
 }
 function syncGutter(){const editor=$('#source-editor'),gutter=$('#source-gutter');if(editor&&gutter)gutter.scrollTop=editor.scrollTop;}
-function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile=activeFile;editorCursorOffset=t.selectionStart;moveBreakpoints(activeFile,project.files[activeFile]??'',t.value);project.files[activeFile]=t.value;invalidateAssembly();dirty=true;const lines=t.value.split('\n');$('#source-gutter').innerHTML=lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('');syncGutter();$('#cursor-position').textContent=`Ln ${t.value.slice(0,t.selectionStart).split('\n').length}, Col ${t.selectionStart-t.value.lastIndexOf('\n',t.selectionStart-1)}`;if(prefs.autosave){
+function onInput(e){const t=e.target;if(t.id==='source-editor'){editorCursorFile=activeFile;editorCursorOffset=t.selectionStart;moveBreakpoints(activeFile,project.files[activeFile]??'',t.value);project.files[activeFile]=t.value;invalidateAssembly();unsavedFiles.add(activeFile);const lines=t.value.split('\n');$('#source-gutter').innerHTML=lines.map((_,i)=>`<div class="line-gutter"><button class="breakpoint-dot ${breakpoints.has(`${activeFile}:${i}`)?'set':''}" data-breakline="${i}" aria-label="Toggle breakpoint at line ${i+1}"></button><span>${i+1}</span></div>`).join('');syncGutter();$('#cursor-position').textContent=`Ln ${t.value.slice(0,t.selectionStart).split('\n').length}, Col ${t.selectionStart-t.value.lastIndexOf('\n',t.selectionStart-1)}`;if(prefs.autosave){
   persist();
-  const name = activeFile, files = project.files, content = t.value;
-  // A debounced edit belongs to this source, even if another project uses the same filename.
-  const stillCurrent = () => project.files === files && files[name] === content;
-  scheduleCloudAutosave(name, () => prefs.autosave && stillCurrent() ? content : undefined, message => {
-    if (activeFile === name && stillCurrent()) setStatus(message);
+  const name = activeFile, files = project.files, content = t.value, doc = documentId(name);
+  // A debounced edit belongs to this document, even if another project uses the same filename.
+  const stillCurrent = () => project.files === files && files[name] === content && documentId(name) === doc;
+  scheduleCloudAutosave(name, doc, () => prefs.autosave && stillCurrent() ? content : undefined, (result, error) => {
+    if (activeFile !== name || documentId(name) !== doc) return;
+    if (result === 'saved') { if (stillCurrent()) setStatus(storeConflict ? `Saved to your account. ${conflictMessage}` : 'Saved to your account'); }
+    else if (result === 'conflict') setStatus(`Cloud autosave paused: your account copy of ${name} changed elsewhere. Your edits are kept in this browser; Save to compare before replacing it.`);
+    else if (result === 'failed') setStatus(`Cloud autosave failed: ${error.message}`);
+    else if (cloudFiles.has(name)) setStatus(result === 'signed-out'
+      ? `Signed out: edits to ${name} are not saved to your account. Sign in and Save to resume cloud autosave.`
+      : `Cloud autosave is paused for ${name}. Save to compare with your account copy and resume.`);
   });
 }const active=document.querySelector('.active-file');if(active)active.innerHTML=`<span class="fileglyph">X</span> ${escapeHtml(activeFile)} <i>●</i>`;return;}
 if(t.id==='bin-srecord'){bin.text=t.value;}}
@@ -388,33 +411,37 @@ function confirmReplace(name,content){
   return current===undefined||current===content||current===''||confirm(`Replace the existing file ${name}?`);
 }
 function confirmDiscardBin(){return !bin.dirty||confirm('Discard unexported EASyBIN edits?');}
-function newSource(){const name=prompt('Source filename','UNTITLED.X68');if(!name)return;let filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;if(!confirmReplace(filename))return;invalidateAssembly();clearFileBreakpoints(filename);project.files[filename]='';activeFile=filename;dirty=false;persist();render();$('#source-editor').focus();}
-function closeFile(){const names=Object.keys(project.files);if(project.files[activeFile]&&!confirm(names.length<2?`Erase the contents of ${activeFile}?`:`Delete ${activeFile} from the project?`))return;invalidateAssembly();clearFileBreakpoints(activeFile);if(names.length<2){project.files[activeFile]='';dirty=false;}else{delete project.files[activeFile];activeFile=Object.keys(project.files)[0];}persist();render();}
+function newSource(){const name=prompt('Source filename','UNTITLED.X68');if(!name)return;let filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;if(!confirmReplace(filename))return;invalidateAssembly();clearFileBreakpoints(filename);project.files[filename]='';replaceDocument(filename);activeFile=filename;persist();render();$('#source-editor').focus();}
+function closeFile(){const names=Object.keys(project.files);if(project.files[activeFile]&&!confirm(names.length<2?`Erase the contents of ${activeFile}?`:`Delete ${activeFile} from the project?`))return;invalidateAssembly();clearFileBreakpoints(activeFile);replaceDocument(activeFile);if(names.length<2){project.files[activeFile]='';}else{delete project.files[activeFile];activeFile=Object.keys(project.files)[0];}persist();render();}
 async function saveCurrent(){
   // Capture each Save before the cloud write queue yields to further edits or navigation.
   const local = persist(true);
-  const name = activeFile, content = project.files[name] ?? '';
-  if (getSessionId()) {
+  const name = activeFile, content = project.files[name] ?? '', doc = documentId(name);
+  const localNote = local ? '' : ` ${storeConflict ? conflictMessage : 'Not saved in this browser.'}`;
+  if (getSessionId() && /\.(?:x68|asm)$/i.test(name)) {
     try {
-      if (!await saveCloudSource({ name, content })) return;
-      setStatus(`Saved ${name} to your account`);
+      if (!await saveCloudSource({ name, content, doc })) {
+        if (activeFile === name) setStatus(`Kept your account copy of ${name}. ${local ? 'Your edits are saved in this browser.' : localNote.trim()}`);
+        return;
+      }
+      if (activeFile === name) setStatus(`Saved ${name} to your account${localNote ? '.' + localNote : ''}`);
     } catch (error) {
-      setStatus(`${local ? 'Saved locally. ' : ''}Cloud save failed: ${error.message}`);
+      setStatus(`${local ? 'Saved locally. ' : ''}Cloud save failed: ${error.message}${localNote}`);
       return;
     }
   } else {
     if (!local) return;
-    setStatus(`Saved ${name} in this browser`);
+    setStatus(getSessionId() ? `Saved ${name} in this browser (only .X68 and .ASM files are saved to your account)` : `Saved ${name} in this browser`);
   }
-  if (activeFile === name && project.files[name] === content) {
-    dirty = false;
+  if (activeFile === name && project.files[name] === content && documentId(name) === doc) {
+    unsavedFiles.delete(name);
     $('.active-file i')?.remove();
     document.querySelectorAll('.tree-file[data-file]').forEach(file=>{
       if (file.dataset.file===name) file.querySelector('i')?.remove();
     });
   }
 }
-function saveAs(){const name=prompt('Save source as',activeFile);if(!name)return;const filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;const source=project.files[activeFile];if(filename!==activeFile&&!confirmReplace(filename,source))return;invalidateAssembly();replaceSource(filename,source);activeFile=filename;dirty=true;render();saveCurrent();}
+function saveAs(){const name=prompt('Save source as',activeFile);if(!name)return;const filename=name.toUpperCase().endsWith('.X68')?name:`${name}.X68`;const source=project.files[activeFile];if(filename===activeFile){saveCurrent();return;}if(!confirmReplace(filename,source))return;invalidateAssembly();replaceSource(filename,source);activeFile=filename;unsavedFiles.add(filename);render();saveCurrent();}
 function downloadProject(){const payload={format:'easy68k-project',version:1,name:project.name,files:project.files,binaries:project.binaries};download(`${project.name.replace(/[^\w.-]+/g,'_')}.easy68k.json`,JSON.stringify(payload,null,2),'application/json');}
 async function loadProject(e){
   const f=e.target.files[0];if(!f)return;
@@ -427,11 +454,11 @@ async function loadProject(e){
     if(!confirm('Replace the current project? Export it first if you want to keep it.')){e.target.value='';return;}
     invalidateAssembly();project.name=typeof data.name==='string'&&data.name?data.name:f.name;
     project.files=data.files;project.binaries=data.binaries||{};activeFile=Object.keys(project.files)[0];
-    breakpoints.clear();dirty=false;persist();render();setStatus(`Opened ${project.name}`);
+    resetDocuments();breakpoints.clear();persist();render();setStatus(`Opened ${project.name}`);
   }catch(err){showToast(`Could not open project: ${err.message}`);}
   e.target.value='';
 }
-async function loadSourceFiles(e){invalidateAssembly();binOffset=0;const files=[...e.target.files];for(const f of files){const ext=f.name.split('.').pop().toLowerCase();if(['s68','s19','s28','s37','srec'].includes(ext)){const parsed=parseSRecord(await f.text());if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes:denseBytes(parsed.bytes),base:parsed.startAddress,entry:parsed.entryPoint,sourceName:f.name,outputLength:undefined,format:Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1',text:await f.text()};tab='easybin';continue;}if(ext==='bin'){const bytes=new Uint8Array(await f.arrayBuffer());if(!confirmReplace(f.name,toB64(bytes)))continue;project.binaries[f.name]=toB64(bytes);if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes,base:0,entry:0,sourceName:f.name,outputLength:undefined};tab='easybin';continue;}const content=await f.text();if(!confirmReplace(f.name,content))continue;replaceSource(f.name,content);activeFile=f.name;tab='editor';}dirty=false;persist();render();setStatus(`Opened ${files.length} file${files.length===1?'':'s'}`);e.target.value='';}
+async function loadSourceFiles(e){invalidateAssembly();binOffset=0;const files=[...e.target.files];for(const f of files){const ext=f.name.split('.').pop().toLowerCase();if(['s68','s19','s28','s37','srec'].includes(ext)){const parsed=parseSRecord(await f.text());if(parsed.errors.length){showToast(parsed.errors[0].message);continue;}if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes:denseBytes(parsed.bytes),base:parsed.startAddress,entry:parsed.entryPoint,sourceName:f.name,outputLength:undefined,format:Math.max(parsed.endAddress,parsed.entryPoint)>0xffffff?'S3':Math.max(parsed.endAddress,parsed.entryPoint)>0xffff?'S2':'S1',text:await f.text()};tab='easybin';continue;}if(ext==='bin'){const bytes=new Uint8Array(await f.arrayBuffer());if(!confirmReplace(f.name,toB64(bytes)))continue;project.binaries[f.name]=toB64(bytes);if(!confirmDiscardBin())continue;bin={...bin,dirty:false,bytes,base:0,entry:0,sourceName:f.name,outputLength:undefined};tab='easybin';continue;}const content=await f.text();if(!confirmReplace(f.name,content))continue;replaceSource(f.name,content);activeFile=f.name;tab='editor';}persist();render();setStatus(`Opened ${files.length} file${files.length===1?'':'s'}`);e.target.value='';}
 async function loadDataFiles(e){invalidateAssembly();for(const f of e.target.files){const data=toB64(new Uint8Array(await f.arrayBuffer()));if(confirmReplace(f.name,data))project.binaries[f.name]=data;}persist();render();setStatus(`Added ${e.target.files.length} project data file${e.target.files.length===1?'':'s'}`);e.target.value='';}
 function b64ToBytes(s){if(typeof s==='string'){const binary=atob(s);return Uint8Array.from(binary,c=>c.charCodeAt(0));}if(Array.isArray(s))return Uint8Array.from(s);return new Uint8Array();}
 function fromB64(s){return b64ToBytes(s)}function toB64(bytes){let bin='';for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(bin)}
@@ -686,7 +713,7 @@ function displayText(text) {
 
 const openHandles=new Map();
 function captureHostState(){return {consoleText,textCursor:[...textCursor],queue:[...keyboard.queue],handles:new Map([...openHandles].map(([id,file])=>[id,{...file}])),files:{...project.files},binaries:{...project.binaries}};}
-function restoreHostState(state){consoleText=state.consoleText;textCursor=[...state.textCursor];keyboard.queue=[...state.queue];openHandles.clear();for(const [id,file]of state.handles)openHandles.set(id,{...file});project.files={...state.files};project.binaries={...state.binaries};persist();}
+function restoreHostState(state){consoleText=state.consoleText;textCursor=[...state.textCursor];keyboard.queue=[...state.queue];openHandles.clear();for(const [id,file]of state.handles)openHandles.set(id,{...file});for(const name of new Set([...Object.keys(project.files),...Object.keys(state.files)]))if(project.files[name]!==state.files[name])replaceDocument(name);project.files={...state.files};project.binaries={...state.binaries};persist();}
 function projectFileBytes(name){if(Object.hasOwn(project.binaries,name))return fromB64(project.binaries[name]);if(Object.hasOwn(project.files,name))return new TextEncoder().encode(project.files[name]);return null;}
 // Simulated programs may read editor sources but never change them.
 const isSourceFile=name=>Object.hasOwn(project.files,name);
@@ -927,15 +954,20 @@ function setSeven(value){
 const printSource=document.createElement('pre');printSource.id='print-source';document.body.append(printSource);
 window.addEventListener('beforeprint',()=>{printSource.textContent=project.files[activeFile]??'';});
 window.matchMedia('(max-width:760px)').addEventListener('change',event=>{if(event.matches&&prefs.sidebarVisible){prefs.sidebarVisible=false;persist();render();}});
+setCloudLinkListener((name, doc, linked) => {
+  if (linked ? documentId(name) !== doc : !cloudFiles.has(name)) return;
+  linked ? cloudFiles.add(name) : cloudFiles.delete(name);
+  persist();
+});
 render();
 if(new URLSearchParams(location.search).get('help')==='quick')showHelp();
 initializeAccountControls(() => {
   const binaries = Object.fromEntries(Object.entries(project.binaries).filter(([name]) => /\.bin$/i.test(name)));
-  const source = { name: activeFile, content: project.files[activeFile] ?? '', binaries };
+  const source = { name: activeFile, content: project.files[activeFile] ?? '', doc: documentId(activeFile), binaries };
   const binaryCount = Object.keys(binaries).length;
   showDialog('Cloud source files', `
     <div data-cloud-panel>
-    <p>Open or save a source file here to start autosaving its edits to your account.</p>
+    <p>Open or save a source file here to autosave its edits to your account while you stay signed in on this page. After a reload, Save it again to resume.</p>
     <label class="d-block mb-2">Search recent source files <input class="form-control" type="search"></label>
     <button type="button" data-cloud-save>Save ${escapeHtml(source.name)} to account</button>
     <label class="d-block mt-2"><input type="checkbox" data-cloud-binaries>
@@ -957,11 +989,10 @@ initializeAccountControls(() => {
     project.binaries = { ...project.binaries, ...binaries };
     activeFile = name;
     tab = 'editor';
-    dirty = false;
     dialog.close();
     persist();
     render();
     setStatus(`Opened ${name} from your account`);
-    return true;
+    return documentId(name);
   });
 });

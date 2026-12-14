@@ -827,16 +827,16 @@ feature('Cloud files', async () => {
   assert.equal(await d('read', 'editor'), saved);
   assert.equal((await cloud()).conflicts, 0);
 
-  // A write from another device: autosave stops and says so; Save asks, then replaces it.
+  // A write from another device: autosave pauses and says so; Save says the account copy changed, then replaces it.
   assert.equal(await otherDevice('HELLO.X68', '* other device'), 200);
   await d('click', 'css=#source-editor');
   await d('type', '*');
-  await d('wait', '#status-text', 'Cloud copy changed. Your edit is local. Use Save to review replacing it.');
+  await d('wait', '#status-text', 'Cloud autosave paused: your account copy of HELLO.X68 changed elsewhere.');
   assert.equal((await cloud()).owners.user_ada['HELLO.X68'], '* other device');
   await d('dialog', 'accept');
   await d('press', 'ControlOrMeta+s');
   await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
-  assert.match((await d('read', 'dialogs')).at(-1).message, /^Replace the cloud copy of HELLO\.X68/);
+  assert.match((await d('read', 'dialogs')).at(-1).message, /^Your account copy of HELLO\.X68 changed after this tab last saved it/);
   assert.equal((await cloud()).owners.user_ada['HELLO.X68'], await d('read', 'editor'));
 
   // Attachments: the project's .BIN files go with the source when asked.
@@ -1053,6 +1053,131 @@ test('Cloud Delete preserves a newer revision from another tab', async () => {
   await d('click', 'Delete');
   await panelStatus('The cloud file changed or no longer exists. Reopen the file list.');
   assert.equal((await cloud()).owners.user_ada['HELLO.X68'], edited);
+});
+
+// Everyday saving: a cloud link belongs to one document in this session, never to a filename.
+const typeAtEnd = async text => {
+  await d('click', 'css=#source-editor');
+  await d('press', 'ControlOrMeta+End');
+  await d('type', text);
+};
+const cloudText = async () => (await cloud()).owners.user_ada?.['HELLO.X68'];
+const noCloudWriteAfter = async writes => assert.equal(await waitForCloud(`({ writes }) => writes > ${writes}`), false, 'no cloud write');
+async function savedToCloud(text) {
+  await signIn();
+  await typeAtEnd(text);
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  return { text: await d('read', 'editor'), writes: (await cloud()).writes };
+}
+
+test('Edits in an imported project never autosave over a same-name cloud file', async () => {
+  await d('reset');
+  const { text, writes } = await savedToCloud('\n* coursework');
+  await d('dialog', 'accept');
+  await d('upload', 'project', dataFile('same-name.easy68k.json', JSON.stringify({
+    format: 'easy68k-project', version: 1, files: { 'HELLO.X68': '* a different project' },
+  })));
+  await typeAtEnd('\n* edit in the imported project');
+  await noCloudWriteAfter(writes);
+  assert.equal(await cloudText(), text);
+  // Save shows the account copy is different; the default (Cancel) keeps it.
+  await d('dialog', 'dismiss');
+  await d('press', 'ControlOrMeta+s');
+  await d('wait', '#status-text', 'Kept your account copy of HELLO.X68');
+  assert.match((await d('read', 'dialogs')).at(-1).message, /^Your account already has a different HELLO\.X68 \(\d+ lines?, last saved /);
+  assert.equal(await cloudText(), text);
+});
+
+test('Closing a cloud file or opening a disk file with its name never autosaves over it', async () => {
+  await d('reset');
+  const { text, writes } = await savedToCloud('\n* coursework');
+  await d('dialog', 'accept');
+  await d('click', 'File > Close file');
+  await typeAtEnd('x');
+  await noCloudWriteAfter(writes);
+  await d('dialog', 'accept');
+  await d('upload', 'source', dataFile('HELLO.X68', '* a file from disk with the same name'));
+  await typeAtEnd('\n* edit');
+  await noCloudWriteAfter(writes);
+  assert.equal(await cloudText(), text);
+});
+
+test('After a reload, cloud autosave says it is paused until Save', async () => {
+  await d('reset');
+  const { text, writes } = await savedToCloud('\n* before reload');
+  await d('reload');
+  await typeAtEnd('\n* after reload');
+  await d('wait', '#status-text', 'Cloud autosave is paused for HELLO.X68. Save to compare');
+  await noCloudWriteAfter(writes);
+  assert.equal(await cloudText(), text);
+  await d('dialog', 'accept');
+  await d('press', 'ControlOrMeta+s');
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  assert.match((await d('read', 'dialogs')).at(-1).message, /^Your account already has a different HELLO\.X68/);
+  assert.equal(await cloudText(), await d('read', 'editor'));
+  await typeAtEnd('\n* autosaved again');
+  await d('wait', '#status-text', 'Saved to your account');
+  assert.equal(await cloudText(), await d('read', 'editor'));
+});
+
+test('After a reload, Save of unchanged text resumes cloud autosave without asking', async () => {
+  await d('reset');
+  await savedToCloud('\n* before reload');
+  await d('reload');
+  const dialogs = (await d('read', 'dialogs')).length;
+  await d('press', 'ControlOrMeta+s');
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  assert.equal((await d('read', 'dialogs')).length, dialogs, 'matching account copy needs no prompt');
+  await typeAtEnd('\n* autosaved');
+  await d('wait', '#status-text', 'Saved to your account');
+  assert.equal(await cloudText(), await d('read', 'editor'));
+});
+
+test('Save keeps a newer account copy unless the person chooses to replace it', async () => {
+  await d('reset');
+  await savedToCloud('\n* this tab');
+  assert.equal(await otherDevice('HELLO.X68', '* newer, from another computer'), 200);
+  await typeAtEnd('*');
+  await d('wait', '#status-text', 'Cloud autosave paused: your account copy of HELLO.X68 changed elsewhere.');
+  await d('dialog', 'dismiss');
+  await d('press', 'ControlOrMeta+s');
+  await d('wait', '#status-text', 'Kept your account copy of HELLO.X68. Your edits are saved in this browser.');
+  assert.match((await d('read', 'dialogs')).at(-1).message, /^Your account copy of HELLO\.X68 changed after this tab last saved it[\s\S]*Cancel keeps the account copy unchanged/);
+  assert.equal(await cloudText(), '* newer, from another computer');
+  assert.equal((await state()).storedText, await d('read', 'editor'), 'the edits are still saved locally');
+});
+
+test('Signing out pauses cloud autosave, and signing back in does not resume it silently', async () => {
+  await d('reset');
+  const { text, writes } = await savedToCloud('\n* coursework');
+  await d('click', 'Sign out Ada');
+  await typeAtEnd('\n* signed out');
+  await d('wait', '#status-text', 'Signed out: edits to HELLO.X68 are not saved to your account.');
+  await signIn();
+  await typeAtEnd('\n* signed in again');
+  await d('wait', '#status-text', 'Cloud autosave is paused for HELLO.X68.');
+  await noCloudWriteAfter(writes);
+  assert.equal(await cloudText(), text);
+});
+
+test('Leaving the page warns only when this browser has not kept the edits', async () => {
+  await d('reset');
+  const leavePrompts = async () => (await d('read', 'dialogs')).filter(dialog => dialog.type === 'beforeunload').length;
+  await typeAtEnd('\n* kept by autosave');
+  await d('reload');
+  assert.equal(await leavePrompts(), 0, 'autosaved edits need no warning');
+  await d('click', 'Options > Editor options...');
+  await d('click', 'css=#pref-autosave');
+  await d('click', 'Apply');
+  const kept = await d('read', 'editor');
+  await d('click', 'css=#source-editor');
+  await d('reload');
+  assert.equal(await leavePrompts(), 0, 'nothing unsaved');
+  await typeAtEnd('\n* not saved, autosave off');
+  await d('reload');
+  assert.equal(await leavePrompts(), 1, 'unsaved edits warn before leaving');
+  assert.equal(await d('read', 'editor'), kept);
 });
 
 // --- EASyBIN ----------------------------------------------------------------
