@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { SignJWT, generateKeyPair, exportJWK } from 'jose';
-import worker, { handleFiles, HISTORY_CHECKPOINT_MS, HISTORY_KEEP } from '../worker/index.js';
+import worker, { handleFiles, HISTORY_CHECKPOINT_MS, HISTORY_KEEP, MAX_ACCOUNT_SOURCE_BYTES } from '../worker/index.js';
+import { MAX_ACCOUNT_ATTACHMENT_BYTES } from '../src/cloud-binaries.js';
 
 test('cloud source files require a Clerk session and isolate revisions by owner', async t => {
   const database = new DatabaseSync(':memory:');
@@ -11,6 +12,7 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   database.exec(readFileSync(new URL('../migrations/0001_source_files.sql', import.meta.url), 'utf8'));
   database.exec(readFileSync(new URL('../migrations/0002_binary_attachments.sql', import.meta.url), 'utf8'));
   database.exec(readFileSync(new URL('../migrations/0003_source_history.sql', import.meta.url), 'utf8'));
+  database.exec(readFileSync(new URL('../migrations/0004_attachment_bytes.sql', import.meta.url), 'utf8'));
   const objects = new Map();
   const BINARIES = {
     put: async (key, value) => objects.set(key, value),
@@ -55,7 +57,9 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
   assert.equal(initial.status, 201);
   const { version } = await initial.json();
   assert.equal((await create(alice, path, ' SIMHALT')).status, 409);
-  assert.deepEqual(await (await request(bob, '')).json(), { files: [] });
+  const bobList = await (await request(bob, '')).json();
+  assert.deepEqual(bobList.files, []);
+  assert.deepEqual(bobList.usage, { source: 0, sourceLimit: MAX_ACCOUNT_SOURCE_BYTES, attachments: 0, attachmentLimit: MAX_ACCOUNT_ATTACHMENT_BYTES });
   assert.equal((await request(bob, path)).status, 404);
   assert.equal((await request(bob, path, { method: 'DELETE', headers: { 'If-Match': `"${version}"` } })).status, 409);
   const bundle = (path, binaries, match) => request(alice, path, {
@@ -96,7 +100,7 @@ test('cloud source files require a Clerk session and isolate revisions by owner'
 test('cloud history keeps reviewed replacements and occasional checkpoints, per owner', async t => {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
-  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql'])
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql'])
     database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const DB = {
     prepare: sql => ({
@@ -144,4 +148,69 @@ test('cloud history keeps reviewed replacements and occasional checkpoints, per 
   assert.equal((await call('user_alice', '/A.X68', { method: 'DELETE', headers: { 'If-Match': `"${version}"` } })).status, 204);
   assert.equal(database.prepare('SELECT count(*) AS n FROM source_file_history').get().n, 0, 'deleting the file removes its history');
   assert.equal((await earlier(versions[0].version)).status, 404);
+});
+
+test('each account stays within its source text and attachment budgets', async t => {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  for (const file of ['0001_source_files.sql', '0002_binary_attachments.sql', '0003_source_history.sql', '0004_attachment_bytes.sql'])
+    database.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  const DB = {
+    prepare: sql => ({
+      bind: (...args) => ({
+        first: async () => database.prepare(sql).get(...args) ?? null,
+        all: async () => ({ results: database.prepare(sql).all(...args) }),
+        run: async () => ({ meta: database.prepare(sql).run(...args) }),
+      }),
+    }),
+  };
+  const objects = new Map();
+  const BINARIES = { put: async (k, v) => objects.set(k, v), get: async () => null, delete: async k => objects.delete(k) };
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const env = { DB, BINARIES, CLERK_ISSUER: 'https://clerk.test' };
+  const call = (owner, path, options = {}) => handleFiles(new Request('https://easier68k.test/api/files' + path, options), env, async () => owner);
+  const versions = new Map();
+  const put = async (owner, name, content, binaries) => {
+    const key = owner + name, version = versions.get(key);
+    const response = await call(owner, '/' + name, { method: 'PUT',
+      body: binaries ? JSON.stringify({ content, binaries }) : content,
+      headers: { 'Content-Type': binaries ? 'application/json' : 'text/plain',
+        ...(version ? { 'If-Match': `"${version}"`, 'X-Replace-Reviewed': '1' } : { 'If-None-Match': '*' }) } });
+    if (response.ok) versions.set(key, (await response.json()).version);
+    return response;
+  };
+  const usage = async owner => (await (await call(owner, '')).json()).usage;
+  const chunk = 200 * 1024; // under the 256 KiB per-file limit
+  const text = (fill, bytes = chunk) => fill.repeat(bytes);
+
+  // Source text: 51 files of 200 KiB is 10,200 KiB, just under 10 MiB (10,240 KiB).
+  for (let i = 0; i < 51; i++) assert.equal((await put('user_alice', `F${i}.X68`, text('a'))).status, 201);
+  const full = await put('user_alice', 'F51.X68', text('a'));
+  assert.equal(full.status, 413);
+  assert.match((await full.json()).error, /up to 10\.0 MiB of source text/);
+  assert.equal((await put('user_bob', 'F0.X68', text('b'))).status, 201, 'another account has its own budget');
+  // Replacing a file is measured without its old text, and history is trimmed to fit.
+  now += 1000;
+  assert.equal((await put('user_alice', 'F0.X68', text('c'))).status, 200);
+  assert.ok((await usage('user_alice')).source <= MAX_ACCOUNT_SOURCE_BYTES, 'history trimmed to the budget');
+  const kept = database.prepare("SELECT count(*) AS n FROM source_file_history WHERE owner_id = 'user_alice'").get().n;
+  assert.equal(kept, 0, 'no room left for history at this size');
+  // Shrinking a file makes room for its history again.
+  now += 1000;
+  assert.equal((await put('user_alice', 'F1.X68', 'small')).status, 200);
+  assert.equal(database.prepare("SELECT count(*) AS n FROM source_file_history WHERE owner_id = 'user_alice'").get().n, 1);
+
+  // Attachments: 4 sources × 5 MiB fill 20 MiB; a fifth is refused, replacing one is not.
+  const fiveMiB = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`P${i}.BIN`, Buffer.alloc(1024 * 1024).toString('base64')]));
+  for (let i = 0; i < 4; i++) assert.equal((await put('user_carol', `S${i}.X68`, ' NOP', fiveMiB)).status, 201);
+  assert.equal((await usage('user_carol')).attachments, MAX_ACCOUNT_ATTACHMENT_BYTES);
+  const over = await put('user_carol', 'S4.X68', ' NOP', { 'X.BIN': 'AAAA' });
+  assert.equal(over.status, 413);
+  assert.match((await over.json()).error, /Attachments for your account can total up to 20\.0 MiB/);
+  assert.equal((await put('user_carol', 'S0.X68', ' NOP', { 'Small.BIN': 'AAAA' })).status, 200, 'replacing a set frees its old size');
+  assert.equal((await usage('user_carol')).attachments, 4 * 5 * 1024 * 1024 - 5 * 1024 * 1024 + 3);
+  assert.equal((await put('user_carol', 'S0.X68', ' MOVE')).status, 200, 'a plain save keeps the attachment size');
+  assert.equal((await usage('user_carol')).attachments, 3 * 5 * 1024 * 1024 + 3);
+  assert.equal((await put('user_carol', 'S4.X68', ' NOP', { 'X.BIN': 'AAAA' })).status, 201);
 });

@@ -26,7 +26,7 @@ const match = version => ({ 'If-Match': `"${version}"` });
 // outside the editor) and belongs to the sign-in session that made it, so a different
 // document, project or account can never autosave over the file.
 let linkSession;
-const links = new Map(); // name -> { doc, version }
+const links = new Map(); // name -> { doc, version, content } (content as the account has it)
 const writtenRevisions = new Map();
 const conflicted = new Set(); // links dropped because the account copy changed elsewhere
 let linkListener = () => {};
@@ -47,8 +47,8 @@ export function setCloudLinkListener(listener) {
   linkListener = listener;
 }
 
-function setLink(name, doc, version) {
-  sessionLinks().set(name, { doc, version });
+function setLink(name, doc, version, content) {
+  sessionLinks().set(name, { doc, version, content });
   conflicted.delete(name);
   linkListener(name, doc, true);
 }
@@ -66,7 +66,22 @@ export function saveCloudSource(source, files, session = getSessionId()) {
   return queueCloudOperation(() => writeCloudSource(source, files, session, false));
 }
 
-const autosaveTimers = new Map();
+// Cloud autosave waits for a pause in typing and writes each file at most once per
+// interval, to stay within the free plan's daily database writes. Local autosave is
+// unaffected, and pending edits are written at once when the person switches files or
+// leaves the tab (flushCloudAutosaves).
+const AUTOSAVE_PAUSE_MS = 900;
+export const AUTOSAVE_INTERVAL_MS = Number(import.meta.env?.VITE_CLOUD_AUTOSAVE_INTERVAL_MS) || 30_000;
+const autosaveTimers = new Map(); // name -> { timer, run }
+const lastCloudWrite = new Map(); // name -> time of this tab's last write
+
+/** Writes every pending cloud autosave now instead of waiting for its interval. */
+export function flushCloudAutosaves() {
+  for (const { timer, run } of [...autosaveTimers.values()]) {
+    clearTimeout(timer);
+    run();
+  }
+}
 
 /**
  * Autosaves document `doc` as `name` once edits pause. `report(result, error)` gets
@@ -74,7 +89,7 @@ const autosaveTimers = new Map();
  * 'failed' or 'signed-out'.
  */
 export function scheduleCloudAutosave(name, doc, readSource, report) {
-  clearTimeout(autosaveTimers.get(name));
+  clearTimeout(autosaveTimers.get(name)?.timer);
   autosaveTimers.delete(name);
   const session = getSessionId();
   if (!session) {
@@ -82,7 +97,8 @@ export function scheduleCloudAutosave(name, doc, readSource, report) {
     return;
   }
   // The queued write checks for a link after any first save still in flight.
-  autosaveTimers.set(name, setTimeout(async () => {
+  const run = async () => {
+    if (autosaveTimers.get(name)?.run !== run) return;
     autosaveTimers.delete(name);
     try {
       const result = await queueCloudOperation(() => {
@@ -94,7 +110,9 @@ export function scheduleCloudAutosave(name, doc, readSource, report) {
     } catch (error) {
       report(error.status === 409 ? 'conflict' : 'failed', error);
     }
-  }, 900));
+  };
+  const wait = Math.max(AUTOSAVE_PAUSE_MS, (lastCloudWrite.get(name) ?? -Infinity) + AUTOSAVE_INTERVAL_MS - Date.now());
+  autosaveTimers.set(name, { timer: setTimeout(run, wait), run });
 }
 
 async function putCloudSource({ name, content, binaries, doc }, version, session, reviewed = false) {
@@ -110,8 +128,9 @@ async function putCloudSource({ name, content, binaries, doc }, version, session
         ...(reviewed && { 'X-Replace-Reviewed': '1' }),
       },
     }, session);
+    lastCloudWrite.set(name, Date.now());
     if (session === getSessionId()) {
-      setLink(name, doc, saved.version);
+      setLink(name, doc, saved.version, content);
       writtenRevisions.set(name, saved.version);
     }
   } catch (error) {
@@ -234,6 +253,8 @@ async function writeCloudSource(source, files, session, automatic) {
   const linked = doc !== undefined && link?.doc === doc;
   if (automatic) {
     if (!linked) return 'unlinked';
+    // Nothing to write if the account already has this text (saves free-plan writes).
+    if (link.content === source.content) return true;
     await putCloudSource(source, link.version, session);
     return true;
   }
@@ -244,7 +265,7 @@ async function writeCloudSource(source, files, session, automatic) {
       if (!review) return false;
       if (review.adopt) {
         if (session !== getSessionId()) throw new Error('Your sign-in changed. Try saving again.');
-        setLink(name, doc, review.adopt);
+        setLink(name, doc, review.adopt, source.content);
         if (writtenRevisions.get(name) !== review.adopt) writtenRevisions.delete(name);
         return true;
       }
@@ -282,8 +303,14 @@ export function openCloudFiles(dialog, activeSource, openSource) {
     return button;
   }
 
+  const usageLine = body.querySelector('[data-cloud-usage]');
+  const mib = bytes => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
   async function refresh() {
-    ({ files } = await request('', {}, session));
+    let usage;
+    ({ files, usage } = await request('', {}, session));
+    if (usage && usageLine) {
+      usageLine.textContent = `Account storage: ${mib(usage.source)} of ${mib(usage.sourceLimit)} source text (including history), ${mib(usage.attachments)} of ${mib(usage.attachmentLimit)} attachments.`;
+    }
     files.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
     renderFiles();
   }
@@ -308,7 +335,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
         if (session !== getSessionId() || !dialog.open || !status.isConnected) return;
         const doc = openSource(source);
         if (doc !== false && doc !== undefined) {
-          setLink(source.name, doc, source.version);
+          setLink(source.name, doc, source.version, source.content);
           if (writtenRevisions.get(source.name) !== source.version) writtenRevisions.delete(source.name);
         }
       })), action('History', () => showHistory(file, row)), action('Delete', async () => {
@@ -382,6 +409,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
       search.disabled = false;
       for (const button of body.querySelectorAll('button')) button.disabled = false;
       save.disabled = !/\.(?:x68|asm)$/i.test(name);
+      includeBinaries.disabled = !Object.keys(activeSource.binaries ?? {}).length;
       if (dialog.open && body.isConnected && document.activeElement === document.body && previousFocus !== document.body) {
         (body.contains(previousFocus) && !previousFocus.disabled ? previousFocus : search).focus();
       }
@@ -391,7 +419,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
   search.addEventListener('input', renderFiles);
   save.addEventListener('click', () => perform(async () => {
     const { binaries, ...source } = activeSource;
-    if (includeBinaries.checked) source.binaries = binaries;
+    if (includeBinaries.checked && !includeBinaries.disabled) source.binaries = binaries;
     if (!await saveCloudSource(source, files, session)) return;
     await refresh();
     status.textContent = `Saved ${name} to your account.`;

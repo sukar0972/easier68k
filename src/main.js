@@ -14,7 +14,7 @@ import upIcon from 'heroicons/24/outline/arrow-up.svg?raw';
 import downIcon from 'heroicons/24/outline/arrow-down.svg?raw';
 import './style.css';
 import { attachAccountControls, getSessionId, initializeAccountControls } from './account.js';
-import { openCloudFiles, saveCloudSource, scheduleCloudAutosave, setCloudLinkListener } from './cloud-files.js';
+import { flushCloudAutosaves, openCloudFiles, saveCloudSource, scheduleCloudAutosave, setCloudLinkListener } from './cloud-files.js';
 import { Machine, Status, diagnosticsHtml, escapeHtml, hex } from './machine.js';
 import { parseSRecord, toSRecord, splitBinary, outputBytes, denseSRecordBytes as denseBytes } from './binutils.js';
 import { Keyboard } from './keyboard.js';
@@ -109,6 +109,8 @@ function persist(forceSave=false){
   } catch { setStatus('Browser storage is full or unavailable. Export the project to save your changes.'); return false; }
 }
 function showConflict(){setStatus(conflictMessage);const label=document.querySelector('.autosave');if(label)label.textContent='Not saved';}
+// Write pending cloud autosaves when the tab is hidden (switching tabs, minimizing or closing).
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushCloudAutosaves();});
 // Warn before leaving only when reloading would not bring back this project as it is now.
 window.addEventListener('beforeunload',event=>{if(hasUnsavedLocalWork()){event.preventDefault();event.returnValue='';}});
 window.addEventListener('storage',event=>{if(event.key===storeKey&&prefs.autosave&&readStore().rev!==storeRevision){storeConflict=true;showConflict();}});
@@ -331,6 +333,7 @@ function onClick(e){
   const bp=e.target.closest('[data-breakline]');if(bp){const fileName=bp.dataset.file||activeFile;toggleBreakpoint(fileName,Number(bp.dataset.breakline));bp.classList.toggle('set');return;}
   const file=e.target.closest('[data-file]');if(file&&!file.hasAttribute('data-breakline')){
     if(project.files[file.dataset.file]===undefined)return;
+    if(file.dataset.file!==activeFile)flushCloudAutosaves();
     activeFile=file.dataset.file;
     const line=Number(file.dataset.line);
     if(Number.isInteger(line)){editorCursorFile=activeFile;editorCursorOffset=(project.files[activeFile].split('\n').slice(0,line).join('\n').length+(line?1:0));if(file.classList.contains('diagnostic'))tab='editor';}
@@ -971,10 +974,11 @@ initializeAccountControls(() => {
     <p>Open or save a source file here to autosave its edits to your account while you stay signed in on this page. After a reload, Save it again to resume.</p>
     <label class="d-block mb-2">Search recent source files <input class="form-control" type="search"></label>
     <button type="button" data-cloud-save>Save ${escapeHtml(source.name)} to account</button>
-    <label class="d-block mt-2"><input type="checkbox" data-cloud-binaries>
-      Replace cloud attachments with this project's ${binaryCount} .BIN file(s)
+    <label class="d-block mt-2"><input type="checkbox" data-cloud-binaries ${binaryCount ? '' : 'disabled'}>
+      ${binaryCount ? `Replace cloud attachments with this project's ${binaryCount} .BIN file(s)` : 'Attach .BIN files (this project has none; existing cloud attachments are kept)'}
     </label>
-    <small class="text-body-secondary">Up to 1 MiB per file and 5 MiB total. Reopening this source restores its attachments.</small>
+    <small class="text-body-secondary">Up to 1 MiB per file, 5 MiB per source and 20 MiB per account. Reopening this source restores its attachments. Cloud autosave writes at most every 30 seconds; Save writes at once.</small>
+    <p class="small text-body-secondary mt-2 mb-0" data-cloud-usage></p>
     <p class="mt-2" role="status">Loading cloud files…</p>
     <ul class="list-unstyled mb-0"></ul>
     </div>

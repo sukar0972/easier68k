@@ -1205,6 +1205,58 @@ test('A replaced account copy can be reopened from History and saved back', asyn
   assert.equal(await cloudText(), '* work from the lab computer\n* restored');
 });
 
+const pause = ms => evalPage(`new Promise(resolve => setTimeout(resolve, ${ms}))`);
+/** Resolves true if the account copy of HELLO.X68 becomes `text` within `ms`. */
+const cloudTextWithin = (text, ms) => evalPage(`(async () => {
+  for (const end = Date.now() + ${ms}; Date.now() < end; await new Promise(r => setTimeout(r, 20)))
+    if ((await fetch('/__fake-cloud').then(r => r.json())).owners.user_ada?.['HELLO.X68'] === ${JSON.stringify(text)}) return true;
+  return false;
+})()`);
+
+test('Cloud autosave writes each file at most once per interval', async () => {
+  await d('reset');
+  const { writes } = await savedToCloud('\n* saved');
+  // The test build uses a 2 s interval (30 s in production); Save just wrote.
+  await typeAtEnd('\n* typed right after Save');
+  await pause(1300);
+  assert.equal((await cloud()).writes, writes, 'no write before the interval ends, despite the pause in typing');
+  await d('wait', '#status-text', 'Saved to your account');
+  assert.equal((await cloud()).writes, writes + 1);
+  assert.equal(await cloudText(), await d('read', 'editor'));
+});
+
+test('Switching files or hiding the tab writes pending cloud autosaves at once', async () => {
+  await d('reset');
+  await savedToCloud('\n* saved');
+  await d('dialog', 'accept', 'OTHER.X68');
+  await d('click', 'File > New source');
+  await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
+  await typeAtEnd('\n* switch away');
+  const edited = await d('read', 'editor');
+  await d('click', 'css=.tree-file[data-file="OTHER.X68"]');
+  assert.equal(await cloudTextWithin(edited, 800), true, 'switching files wrote without waiting for the interval');
+
+  await d('click', 'css=.tree-file[data-file="HELLO.X68"]');
+  await typeAtEnd('\n* hide the tab');
+  const hidden = await d('read', 'editor');
+  await evalPage(`Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));`);
+  assert.equal(await cloudTextWithin(hidden, 800), true, 'hiding the tab wrote at once');
+});
+
+test('Cloud files shows account storage and only offers attachments the project has', async () => {
+  await d('reset');
+  await signIn();
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-usage]', 'Account storage: 0.0 MiB of 10.0 MiB source text (including history), 0.0 MiB of 20.0 MiB attachments.');
+  assert.equal(await evalPage("document.querySelector('[data-cloud-binaries]').disabled"), true, 'no .BIN files, nothing to replace attachments with');
+  await d('click', 'Close dialog');
+  await d('upload', 'data', dataFile('table.bin', Uint8Array.of(1, 2, 3)));
+  await d('click', 'Cloud files');
+  await d('wait', '[data-cloud-panel] [role="status"]', 'No source files saved');
+  assert.equal(await evalPage("document.querySelector('[data-cloud-binaries]').disabled"), false);
+});
+
 test('Leaving the page warns only when this browser has not kept the edits', async () => {
   await d('reset');
   const leavePrompts = async () => (await d('read', 'dialogs')).filter(dialog => dialog.type === 'beforeunload').length;
