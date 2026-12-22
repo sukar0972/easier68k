@@ -59,6 +59,13 @@ try {
 
 function attach(p) {
   p.on('dialog', async dialog => {
+    // Leave-page prompts never take a queued answer; they are logged and accepted so
+    // navigation goes ahead. Tests check log.dialogs to see that the prompt appeared.
+    if (dialog.type() === 'beforeunload') {
+      log.dialogs.push({ type: 'beforeunload', message: dialog.message(), answer: 'accept (leave page)' });
+      await dialog.accept();
+      return;
+    }
     const next = dialogQueue.shift();
     log.dialogs.push({ type: dialog.type(), message: dialog.message(), answer: next ? (next.accept ? next.text ?? 'accept' : 'dismiss') : 'dismiss (nothing queued)' });
     if (next?.accept) await dialog.accept(next.text ?? undefined); else await dialog.dismiss();

@@ -136,6 +136,13 @@ export const ACTIONS = {
     window.confirm = () => reply !== "no";
     try { document.querySelector(`[data-command="${cmd}"]`)?.click(); }
     finally { window.prompt = realPrompt; window.confirm = realConfirm; }
+    // A signed-in Save may open the cloud replacement review a moment later; answer it
+    // like the confirm() it replaced: Replace, unless the reply is "no".
+    if (cmd !== "Save" && cmd !== "Save as…") return;
+    for (const end = Date.now() + 1000; Date.now() < end; await new Promise(r => setTimeout(r, 20))) {
+      const review = document.querySelector("dialog[data-cloud-review][open]");
+      if (review) { review.querySelector(`[data-review="${reply === "no" ? "keep" : "replace"}"]`)?.click(); return; }
+    }
   },
 
   /** Make the n-th source file in the sidebar active. */
@@ -154,7 +161,8 @@ export const ACTIONS = {
 
   /**
    * Cloud files through the fake Clerk of the test build (test/ide/fake-clerk.js).
-   * Signs in as Ada first if nobody is signed in, answers confirm() with OK, and waits
+   * Signs in as Ada first if nobody is signed in, answers confirm() with OK and the
+   * replacement review with Replace, and waits
    * for the app to finish. The outcome goes to window.__cloudAction for the readers.
    *   save            Cloud files → Save <active file> to account
    *   open [name]     Cloud files → Open <name> (default: the active file)
@@ -170,6 +178,10 @@ export const ACTIONS = {
     };
     const result = { kind, arg: arg ?? null, file: null, ok: false, attempted: false, text: null, status: null };
     window.__cloudAction = result;
+    // A person must answer an open replacement review (it is modal) before using Cloud
+    // files; scripted clicks would otherwise queue behind it.
+    const pendingReview = document.querySelector('dialog[data-cloud-review][open] [data-review="keep"]');
+    if (pendingReview) { pendingReview.click(); await sleep(200); }
     const realConfirm = window.confirm;
     window.confirm = () => true;
     const dialog = document.querySelector("#dialog");
@@ -200,7 +212,11 @@ export const ACTIONS = {
         if (save.disabled || result.text === null) { dialog.close(); return; }
         result.attempted = true;
         save.click();
-        await until(() => idle() && /^Saved |failed|changed|unavailable|Sign in|Reopen|Replace/i.test(panelStatus() ?? ""), 5000);
+        // A replacement is reviewed in its own dialog; answer it like confirm() with Replace.
+        await until(() => {
+          document.querySelector('dialog[data-cloud-review][open] [data-review="replace"]')?.click();
+          return idle() && /^Saved |failed|changed|unavailable|Sign in|Reopen|Replace/i.test(panelStatus() ?? "");
+        }, 5000);
         result.status = panelStatus();
         result.ok = result.status === `Saved ${result.file} to your account.`;
         dialog.close();
@@ -217,8 +233,16 @@ export const ACTIONS = {
           else if (step === "w") await sleep(300);
           else if (step === "W") await sleep(950);
         }
-        // Autosave waits 900 ms after the last edit; writes are queued behind each other.
-        await sleep(2500);
+        // Autosave waits 900 ms after the last edit and writes each file at most every
+        // 2 s in the test build (test/ide/serve.js). Wait until the account has the last
+        // edit (or 3.5 s), so the action ends as soon as autosave has caught up.
+        for (const end = Date.now() + 3500; Date.now() < end; await sleep(50)) {
+          const owners = await fetch("/__fake-cloud").then(r => r.json()).then(s => s.owners).catch(() => ({}));
+          let user = null;
+          try { user = JSON.parse(window.localStorage.getItem("fake-clerk:session") || "null")?.user ?? null; } catch {}
+          if (owners[user]?.[result.file] === editor.value) break;
+        }
+        await sleep(100);
         result.text = editor.value;
         result.status = document.querySelector("#status-text")?.textContent ?? null;
         result.ok = active() === result.file;

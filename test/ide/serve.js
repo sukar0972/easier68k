@@ -13,6 +13,8 @@ import { createServer } from 'node:http';
 import { createFakeCloud } from './fake-cloud.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+/** Cloud autosave interval in the test build (30 s in production). */
+export const TEST_AUTOSAVE_INTERVAL_MS = 2000;
 
 const realClerk = join(root, 'src', 'clerk.js');
 const fakeClerk = join(root, 'test', 'ide', 'fake-clerk.js');
@@ -32,10 +34,16 @@ export async function serveApp(workDir, { cloudLatencyMs = Number(process.env.FA
   // Vite keeps variables already in process.env over .env files, so this wins over .env.local.
   // Any non-empty key turns sign-in on; the fake Clerk never reads it.
   const key = process.env.VITE_CLERK_PUBLISHABLE_KEY;
+  const interval = process.env.VITE_CLOUD_AUTOSAVE_INTERVAL_MS;
   process.env.VITE_CLERK_PUBLISHABLE_KEY = 'pk_test_fake';
+  // A short cloud autosave interval keeps tests quick while still exercising the limit.
+  process.env.VITE_CLOUD_AUTOSAVE_INTERVAL_MS = String(TEST_AUTOSAVE_INTERVAL_MS);
   const { build } = await import('vite');
   try { await build({ root, logLevel: 'error', plugins: [swapClerk], build: { outDir: join(workDir, 'dist'), emptyOutDir: true } }); }
-  finally { if (key === undefined) delete process.env.VITE_CLERK_PUBLISHABLE_KEY; else process.env.VITE_CLERK_PUBLISHABLE_KEY = key; }
+  finally {
+    if (key === undefined) delete process.env.VITE_CLERK_PUBLISHABLE_KEY; else process.env.VITE_CLERK_PUBLISHABLE_KEY = key;
+    if (interval === undefined) delete process.env.VITE_CLOUD_AUTOSAVE_INTERVAL_MS; else process.env.VITE_CLOUD_AUTOSAVE_INTERVAL_MS = interval;
+  }
   // server.js serves ./dist relative to the working directory at import time.
   const previous = process.cwd();
   process.chdir(workDir);
