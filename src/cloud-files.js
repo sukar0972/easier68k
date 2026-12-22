@@ -35,6 +35,21 @@ function sourceRevisions() {
   return revisions;
 }
 
+// Known revisions are kept per local file, not per name: replacing the text under a name starts a new
+// link with no revision, while saves already queued for the old file still use the old link's revision.
+const detachments = new Map();
+let allDetachments = 0;
+const linkFor = name => `${allDetachments}:${detachments.get(name) ?? 0}:${name}`;
+
+/**
+ * Call when local text under a name (every name, if omitted) is replaced by something other than
+ * its cloud copy. Autosave then leaves that copy alone, and Save asks before replacing it.
+ */
+export function forgetCloudRevisions(name) {
+  if (name === undefined) allDetachments++;
+  else detachments.set(name, (detachments.get(name) ?? 0) + 1);
+}
+
 let pendingCloudOperation = Promise.resolve();
 
 function queueCloudOperation(operation) {
@@ -44,7 +59,8 @@ function queueCloudOperation(operation) {
 }
 
 export function saveCloudSource(source, files, session = getSessionId()) {
-  return queueCloudOperation(() => writeCloudSource(source, files, session, false));
+  const link = linkFor(source.name);
+  return queueCloudOperation(() => writeCloudSource(source, files, session, false, link));
 }
 
 const autosaveTimers = new Map();
@@ -71,14 +87,14 @@ export function scheduleCloudAutosave(name, readSource, report) {
   }, 900));
 }
 
-async function writeCloudSource({ name, content, binaries }, files, session, automatic) {
+async function writeCloudSource({ name, content, binaries }, files, session, automatic, link = linkFor(name)) {
   if (session !== getSessionId()) throw new Error('Your sign-in changed. Reopen Cloud files.');
   if (binaries !== undefined) {
     const invalid = validateCloudBinaries(binaries);
     if (invalid) throw new Error(invalid.error);
   }
   const known = sourceRevisions();
-  let version = known.get(name);
+  let version = known.get(link);
   if (!version && automatic) return false;
   if (!version) {
     const existing = (files ?? (await request('', {}, session)).files).find(file => file.name === name);
@@ -93,13 +109,13 @@ async function writeCloudSource({ name, content, binaries }, files, session, aut
       headers: { 'Content-Type': binaries === undefined ? 'text/plain; charset=utf-8' : 'application/json', ...(version ? match(version) : { 'If-None-Match': '*' }) },
     }, session);
     if (session === getSessionId()) {
-      known.set(name, saved.version);
+      known.set(link, saved.version);
       writtenRevisions.set(name, saved.version);
     }
     return true;
   } catch (error) {
     if (session === getSessionId() && error.status === 409) {
-      known.delete(name);
+      known.delete(link);
       writtenRevisions.delete(name);
     }
     throw error;
@@ -150,7 +166,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
       row.append(label, updated, action('Open', () => queueCloudOperation(async () => {
         const source = await request(pathFor(file.name), {}, session);
         if (session === getSessionId() && dialog.open && status.isConnected && openSource(source)) {
-          sourceRevisions().set(source.name, source.version);
+          sourceRevisions().set(linkFor(source.name), source.version);
           if (writtenRevisions.get(source.name) !== source.version) writtenRevisions.delete(source.name);
         }
       })), action('Delete', async () => {
@@ -167,7 +183,7 @@ export function openCloudFiles(dialog, activeSource, openSource) {
             await request(pathFor(file.name), { method: 'DELETE', headers: match(ours) }, session);
           }
           if (session === getSessionId()) {
-            known.delete(file.name);
+            known.delete(linkFor(file.name));
             writtenRevisions.delete(file.name);
           }
         });

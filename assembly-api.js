@@ -32,7 +32,7 @@ export async function assemblyMiddleware(req, res) {
     }
     reply(200, await assembleInWorker(body));
   } catch (error) {
-    if (!res.headersSent && !res.destroyed) reply(500, { ok: false, error: error.message || String(error) });
+    if (!res.headersSent && !res.destroyed) reply(error.status ?? 500, { ok: false, error: error.message || String(error) });
   }
   return true;
 }

@@ -276,8 +276,10 @@ test('auto trace delay, settings cancellation, exception reporting and 68020 exp
   await menu(page,'Options','Simulator options…'); await page.locator('#pref-history').selectOption('500'); await page.locator('#sim-settings button').filter({hasText:'Cancel'}).click();
   await menu(page,'Options','Simulator options…'); await expect(page.locator('#pref-history')).toHaveValue('2000'); await page.locator('#sim-settings button').filter({hasText:'Cancel'}).click();
   // Sim68K's Exceptions option: off by default, so an unknown task halts with Sim68K's message.
-  await menu(page,'Options','Enable exceptions'); await expect(page.locator('.toast')).toContainText('enabled');
-  await menu(page,'Options','Enable exceptions'); await expect(page.locator('.toast').last()).toContainText('disabled');
+  const exceptionsToggle = page.getByRole('button', { name: 'Enable exceptions', exact: true });
+  const toggleExceptions = async () => { await page.getByRole('link', { name: 'Options', exact: true }).click(); await exceptionsToggle.click(); };
+  await toggleExceptions(); await expect(page.locator('.toast')).toContainText('enabled');
+  await toggleExceptions(); await expect(page.locator('.toast').last()).toContainText('disabled');
   await page.locator('[data-tab="editor"]').click(); await page.locator('#source-editor').fill(' ORG $1000\nSTART MOVEQ #99,D0\n TRAP #15\n END START');
   await page.keyboard.press('F9'); await expect(page.locator('#status-text')).toContainText('Assembled'); await page.locator('[data-tab="simulator"]').click(); await action(page,'run');
   await expect(page.locator('#sim-console')).toContainText('TRAP exception occurred at location 1002. Execution halted');
