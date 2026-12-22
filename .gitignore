@@ -16,3 +16,7 @@ playwright-report/
 !.dev.vars.example
 .clerk/
 .wrangler/
+
+# Icon drafts
+/icon-concepts/
+/easier68k-icons.zip

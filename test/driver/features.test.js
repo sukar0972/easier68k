@@ -291,6 +291,7 @@ feature('Assembler options', async () => {
   assert.equal((await state()).runDisabled, true, 'assembly invalidated');
   await d('click', 'Options > Enable exceptions');
   assert.equal(await toast(), 'Exceptions enabled. Reassemble to apply.');
+  assert.equal(await evalPage(`document.querySelector('[data-command="Enable exceptions"]').getAttribute('aria-pressed')`), 'true');
 });
 
 // --- Simulator --------------------------------------------------------------
@@ -1145,4 +1146,154 @@ feature('Keyboard shortcuts', async () => {
   await d('fill', 'css=#memory-address-input', '2000');
   await d('press', 'Enter');
   assert.match((await d('read', 'text', '.memory-address'))[0], /^002000:/);
+});
+
+for (const [how, replace] of Object.entries({
+  'an imported project': async () => {
+    await d('dialog', 'accept');
+    await d('upload', 'project', dataFile('same-name.easy68k.json', JSON.stringify({
+      format: 'easy68k-project', version: 1, files: { 'HELLO.X68': '* other project' },
+    })));
+  },
+  'a new source file': async () => {
+    await d('dialog', 'accept', 'HELLO.X68');
+    await d('dialog', 'accept');
+    await d('click', 'File > New source');
+  },
+})) test(`Editing a same-name file from ${how} does not replace the cloud copy unasked`, async () => {
+  await d('reset');
+  await signIn();
+  await saveSource();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  const original = await d('read', 'editor');
+  await replace();
+  await d('click', 'css=#source-editor');
+  await d('type', '* typed later');
+  assert.equal(await waitForCloud('({ writes }) => writes > 1'), false, 'autosave leaves the cloud copy alone');
+  const asked = (await d('read', 'dialogs')).length;
+  await d('dialog', 'dismiss');
+  await d('press', 'ControlOrMeta+s');
+  await d('wait', '#status-text');
+  assert.equal(await waitForCloud('({ writes }) => writes > 1'), false);
+  assert.match((await d('read', 'dialogs'))[asked].message, /^Replace the cloud copy of HELLO\.X68/);
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], original);
+  // Accepting the prompt links the file again.
+  await d('dialog', 'accept');
+  await d('press', 'ControlOrMeta+s');
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await d('type', ' and more');
+  assert.equal(await waitForCloud('({ writes }) => writes === 3'), true, 'autosave resumes');
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], await d('read', 'editor'));
+});
+
+test('A cloud save finishing after its file was replaced does not link the replacement', async () => {
+  await d('reset');
+  await signIn();
+  await holdNextCloudPut();
+  await saveSource();
+  await waitForHeldPut();
+  const original = await d('read', 'editor');
+  await d('dialog', 'accept');
+  await d('upload', 'project', dataFile('in-flight.easy68k.json', JSON.stringify({
+    format: 'easy68k-project', version: 1, files: { 'HELLO.X68': '* other project' },
+  })));
+  await releaseCloudPut();
+  await d('wait', '#status-text', 'Saved HELLO.X68 to your account');
+  await d('click', 'css=#source-editor');
+  await d('type', '*');
+  assert.equal(await waitForCloud('({ writes }) => writes > 1'), false);
+  assert.equal((await cloud()).owners.user_ada['HELLO.X68'], original);
+});
+
+const register = name => evalPage(`document.querySelector('[data-edit-register="${name}"] b').textContent`);
+
+test('Mistyped values are rejected instead of becoming zero', async () => {
+  await d('reset');
+  await assembled(dataFile('REG.X68', ' ORG $1000\nSTART MOVE.L #$12345678,D0\n SIMHALT\n END START\n'));
+  await d('press', 'F11');
+  for (const bad of ['12G4', '', '123456789', '#4294967296']) {
+    await d('dialog', 'accept', bad);
+    await d('click', 'css=[data-edit-register="Data:0"]');
+    assert.equal(await register('Data:0'), '12345678', `"${bad}" is rejected`);
+    assert.match(await toast(), /^Enter a hex value/);
+  }
+  await d('dialog', 'accept', '#255');
+  await d('click', 'css=[data-edit-register="Data:0"]');
+  assert.equal(await register('Data:0'), '000000FF');
+  await d('click', 'Memory');
+  await d('fill', 'css=#memory-address-input', 'zz');
+  await d('click', 'Go');
+  assert.equal(await evalPage("document.querySelector('.memory-address').textContent"), '001000:');
+});
+
+test('Step over runs a long subroutine to its return, and only calls', async () => {
+  await d('reset');
+  await assembled(dataFile('LONG.X68', ' ORG $1000\nSTART BSR SUB\n SIMHALT\nSUB MOVE.L #100000,D0\nLP SUBQ.L #1,D0\n BNE LP\n RTS\n END START\n'));
+  await d('press', 'F10');
+  await waitStatus('Paused');
+  let s = await state();
+  assert.equal(s.simPc, '$001004');
+  assert.equal(s.executed, 200003);
+  // The word JSR in a comment does not make a branch a call.
+  await assembled(dataFile('COMMENT.X68', ' ORG $1000\nSTART MOVE.L #100,D0\nLP SUBQ.L #1,D0\n BNE LP ; not a JSR\n SIMHALT\n END START\n'));
+  for (let i = 0; i < 3; i++) await d('press', 'F10');
+  assert.equal((await state()).executed, 3);
+  // A recursive call returns to the same address at every level; stop at this one.
+  await assembled(dataFile('RECUR.X68', ' ORG $1000\nSTART MOVEQ #3,D0\n BSR SUB\n SIMHALT\nSUB SUBQ.L #1,D0\n BEQ DONE\n BSR SUB\n ADDQ.L #1,D1\nDONE RTS\n END START\n'));
+  for (let i = 0; i < 4; i++) await d('press', 'F11');
+  await d('press', 'F10');
+  await waitStatus('Paused');
+  assert.equal(await register('Data:1'), '00000001', 'the inner call has finished');
+  // An endless subroutine can be paused.
+  await assembled(dataFile('ENDLESS.X68', ' ORG $1000\nSTART BSR SUB\n SIMHALT\nSUB BRA SUB\n END START\n'));
+  await d('press', 'F10');
+  assert.equal((await state()).simStatus, 'Running');
+  await d('click', 'Pause');
+  assert.equal((await state()).simStatus, 'Paused');
+});
+
+test('Step over continues to the return after the subroutine reads input', async () => {
+  await d('reset');
+  await assembled(dataFile('ASK.X68', ' ORG $1000\nSTART BSR SUB\n NOP\n SIMHALT\nSUB MOVE.B #4,D0\n TRAP #15\n RTS\n END START\n'));
+  await d('press', 'F10');
+  await waitStatus('Waiting for input');
+  await d('fill', 'css=#terminal-input', '7');
+  await d('press', 'Enter');
+  await waitStatus('Paused');
+  assert.equal((await state()).simPc, '$001004');
+  assert.equal(await register('Data:1'), '00000007');
+});
+
+test('File exists reports source files as read-only, like opening them', async () => {
+  await d('reset');
+  await assembled(dataFile('EXISTS.X68', " ORG $1000\nSTART LEA NAME,A1\n MOVE.B #59,D0\n TRAP #15\n SIMHALT\nNAME DC.B 'HELLO.X68',0\n END START\n"));
+  await d('click', 'Run');
+  await waitStatus('SIMHALT');
+  assert.equal(await register('Data:0'), '00000003');
+});
+
+test('Keeping EASyBIN edits stays on the current tab', async () => {
+  await d('reset');
+  await d('upload', 'data', dataFile('A.BIN', Uint8Array.of(1, 2)));
+  await d('upload', 'data', dataFile('B.BIN', Uint8Array.of(3, 4)));
+  await d('click', 'css=[data-bin="A.BIN"]');
+  await d('fill', 'css=.bin-byte', 'FF');
+  await d('press', 'Tab');
+  await d('click', 'Editor');
+  await d('dialog', 'dismiss');
+  await d('click', 'css=[data-bin="B.BIN"]');
+  assert.equal(await evalPage("document.querySelector('.editor-view').classList.contains('visible')"), true);
+});
+
+test('Rapid edits share a save, and leaving the page keeps the last one', async () => {
+  await d('reset');
+  const seen = await evalPage(`(() => {
+    const editor = document.querySelector('#source-editor'), saved = () => JSON.parse(localStorage.getItem('web68k-studio-v1')).project.files['HELLO.X68'];
+    for (const text of ['* one', '* two', '* three']) { editor.value = text; editor.dispatchEvent(new Event('input', { bubbles: true })); }
+    return { stored: saved(), label: document.querySelector('.autosave').textContent.trim() };
+  })()`);
+  assert.notEqual(seen.stored, '* three');
+  assert.equal(seen.label, 'Saving…');
+  await d('reload');
+  assert.equal(await d('read', 'editor'), '* three');
 });

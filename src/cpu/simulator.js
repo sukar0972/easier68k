@@ -119,8 +119,10 @@ export class Interpreter {
     this.status = St.Running;
     this.poke = null;
     cpu.hooks.trap15 = () => this.trap15();
+    const labels = new Map();
+    for (const symbol of Object.values(program.getSymbols())) if (symbol.kind === 'label' && !labels.has(symbol.value)) labels.set(symbol.value, symbol);
     cpu.hooks.call = target => {
-      const symbol = Object.values(program.getSymbols()).find(s => s.value === target && s.kind === 'label');
+      const symbol = labels.get(target);
       this.callStack = [...this.callStack, {
         address: target, source_address: cpu.req(cpu.A[cpu.a_reg(7)], -1, 0) >>> 0, registers: this.registers(),
         label_name: symbol?.name ?? `$${hex(target)}`, label_location: symbol?.location ?? null, sp: this.getSp(),

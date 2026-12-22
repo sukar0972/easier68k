@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assembleApi } from '../assembler.js';
+import { assembleInWorker } from '../assembly-run.js';
 import { createAppServer } from '../server.js';
 import { Machine, Status } from '../src/machine.js';
 import { parseSRecord, toSRecord, splitBinary, joinBinary, outputBytes } from '../src/binutils.js';
@@ -218,4 +219,12 @@ HANDLER MOVEQ #42,D0
   } finally {
     machine.dispose();
   }
+});
+
+test('assembly requests beyond the worker limit are refused, and slots are freed', async () => {
+  const body = { source: ' ORG $1000\nSTART SIMHALT\n END START' };
+  const results = await Promise.allSettled(Array.from({ length: 6 }, () => assembleInWorker(body)));
+  assert.deepEqual(results.map(r => r.status === 'fulfilled' ? r.value.ok : r.reason.status), [true, true, true, true, 503, 503]);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal((await assembleInWorker(body)).ok, true);
 });
