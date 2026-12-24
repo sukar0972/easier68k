@@ -16,6 +16,11 @@ function loadClerkUi(key) {
 export async function loadClerk(key) {
   const [{ Clerk }] = await Promise.all([import('@clerk/clerk-js'), loadClerkUi(key)]);
   const clerk = new Clerk(key);
-  await clerk.load({ ui: { ClerkUI: window.__internal_ClerkUICtor } });
+  await clerk.load({
+    ui: { ClerkUI: window.__internal_ClerkUICtor },
+    // Without these, Clerk sends people to the landing page after they sign in.
+    signInFallbackRedirectUrl: '/app/',
+    signUpFallbackRedirectUrl: '/app/',
+  });
   return clerk;
 }
