@@ -225,7 +225,7 @@ Common state: status bar `#status-text`, toasts `.toast.show`, autosave label `.
 
 ### Sign in / Sign up
 - **Where:** top-right Sign in / Sign up (only with `VITE_CLERK_PUBLISHABLE_KEY`); landing "Sign in" → `/app/?sign-in`.
-- **Works:** Clerk modal; when signed in, a "Cloud files" button and user menu replace them, and Save goes to the account; signed-in state survives a reload; `?sign-in` opens the modal and is removed from the URL; "Sign-in unavailable" if Clerk fails to load.
+- **Works:** Clerk modal; when signed in, a "Cloud files" button and user menu replace them, and Save goes to the account; signed-in state survives a reload; `?sign-in` opens the modal and is removed from the URL; signing in or up returns to `/app/`; "Sign-in unavailable" if Clerk fails to load.
 - **Driver:** fake Clerk (see Test build); the real Clerk modal and JWTs are not exercised.
 - **Bombadil:** ✅ `accountControlsMatchSession`
 
