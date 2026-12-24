@@ -12,7 +12,7 @@
     "run_worker_first": ["/api/files", "/api/files/*"]
   },
   "vars": {
-    "CLERK_ISSUER": "https://honest-bug-9172.clerk.accounts.dev"
+    "CLERK_ISSUER": "https://clerk.easier68k.xyz"
   },
   "d1_databases": [{
     "binding": "DB",
